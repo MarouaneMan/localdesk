@@ -14,10 +14,11 @@ function log(msg: string): void {
   const line = `${new Date().toLocaleTimeString()} ${msg}\n`;
   logEl.textContent = (line + (logEl.textContent ?? "")).slice(0, 5000);
 }
-// Brave on iOS injects a wallet script whose `ethereum` errors aren't ours.
+// Brave on iOS injects a wallet script whose errors aren't ours.
 const isForeign = (msg: string) => msg.includes("ethereum");
 window.addEventListener("error", (e) => {
-  if (isForeign(String(e.message))) return e.preventDefault();
+  // No filename = "Script error." from a cross-origin/injected script; ours always have one.
+  if (!e.filename || isForeign(String(e.message))) return e.preventDefault();
   log(`JS error: ${e.message} (${e.filename}:${e.lineno})`);
 });
 window.addEventListener("unhandledrejection", (e) => {
