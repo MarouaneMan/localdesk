@@ -1,4 +1,4 @@
-import { decodeHeader, HEADER_LEN, type FrameHeader } from "./protocol";
+import { decodeHeader, encodeRequestKeyframe, HEADER_LEN, type FrameHeader } from "./protocol";
 
 export interface Frame {
   header: FrameHeader;
@@ -32,6 +32,31 @@ async function readFrame(stream: ReadableStream<Uint8Array>): Promise<Frame> {
   const arrivalMs = performance.now();
   const header = decodeHeader(bytes);
   return { header, payload: bytes.subarray(HEADER_LEN), arrivalMs };
+}
+
+export interface Control {
+  requestKeyframe(): void;
+}
+
+/**
+ * Opens the control stream once the session is up. Messages sent before
+ * then are queued. The stream stays open for the whole session.
+ */
+export function openControl(wt: WebTransport, onError: (message: string) => void): Control {
+  const writer = wt.ready
+    .then(() => wt.createBidirectionalStream())
+    .then((s) => s.writable.getWriter());
+  let failed = false;
+  const fail = (e: unknown) => {
+    if (!failed) onError(`control stream: ${errorText(e)}`);
+    failed = true;
+  };
+  writer.catch(fail);
+  return {
+    requestKeyframe() {
+      writer.then((w) => w.write(encodeRequestKeyframe())).catch(fail);
+    },
+  };
 }
 
 export function errorText(e: unknown): string {

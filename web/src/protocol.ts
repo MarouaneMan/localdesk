@@ -31,3 +31,11 @@ export function decodeHeader(b: Uint8Array): FrameHeader {
     payloadLen: v.getUint32(16),
   };
 }
+
+// Control stream (client → server), one bidirectional stream opened by the client.
+// Each message starts with a type byte.
+export const CONTROL_REQUEST_KEYFRAME = 0x01;
+
+export function encodeRequestKeyframe(): Uint8Array {
+  return new Uint8Array([CONTROL_REQUEST_KEYFRAME]);
+}

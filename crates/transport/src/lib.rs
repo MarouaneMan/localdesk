@@ -4,6 +4,9 @@
 //! Streams are opened in frame order, but each one is written in its own task,
 //! so a large frame (keyframe) doesn't hold back the frames after it. The client
 //! may therefore receive frames out of order and has to sort that out.
+//!
+//! The client sends control messages (keyframe requests) on one bidirectional
+//! stream that it opens; see [`Session::accept_control`].
 
 use std::{
     path::Path,
@@ -12,7 +15,8 @@ use std::{
 
 use anyhow::Context;
 use bytes::Bytes;
-use proto::FrameHeader;
+use proto::{ControlMsg, FrameHeader};
+use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use wtransport::{Connection, Endpoint, Identity, ServerConfig, endpoint::IncomingSession, endpoint::endpoint_side};
 
@@ -74,10 +78,43 @@ impl Session {
         self.conn.remote_address()
     }
 
+    /// Waits for the client's control stream in the background and forwards its
+    /// messages. The receiver ends when the stream or the connection closes.
+    /// (QUIC only announces a stream once data is sent on it, so nothing shows
+    /// up here until the client's first message.)
+    pub fn accept_control(&self) -> mpsc::UnboundedReceiver<ControlMsg> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let conn = self.conn.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let (_send, mut recv) = conn.accept_bi().await?;
+                debug!(remote = %conn.remote_address(), "control stream open");
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 256];
+                while let Some(n) = recv.read(&mut chunk).await? {
+                    buf.extend_from_slice(&chunk[..n]);
+                    while let Some((msg, used)) = ControlMsg::decode(&buf)? {
+                        buf.drain(..used);
+                        if tx.send(msg).is_err() {
+                            return Ok(()); // session ended
+                        }
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            if let Err(e) = result {
+                debug!("control stream ended: {e}");
+            }
+        });
+        rx
+    }
+
     /// Opens a new stream for this frame and writes it in the background.
     /// Returns once the stream is open (so frames keep their order), not when it's sent.
+    /// `hold` delays the write (for testing late frames); use `Duration::ZERO` normally.
     /// Fails when the connection is gone.
-    pub async fn send_frame(&self, header: FrameHeader, payload: Bytes) -> anyhow::Result<()> {
+    pub async fn send_frame(&self, header: FrameHeader, payload: Bytes, hold: Duration) -> anyhow::Result<()> {
         debug_assert_eq!(header.payload_len as usize, payload.len());
         let start = Instant::now();
         let mut stream = self.conn.open_uni().await?.await?;
@@ -86,6 +123,9 @@ impl Session {
             warn!(seq = header.seq, remote = %self.remote(), "waited {waited:?} for the client to accept a new stream");
         }
         tokio::spawn(async move {
+            if !hold.is_zero() {
+                tokio::time::sleep(hold).await;
+            }
             let result = async {
                 stream.write_all(&header.encode()).await?;
                 stream.write_all(&payload).await?;

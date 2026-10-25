@@ -14,6 +14,10 @@
 //! ```
 //! All integers are big-endian. Only differences between timestamps are
 //! meaningful; the client never needs the server's absolute time.
+//!
+//! The client also opens one bidirectional stream for control messages
+//! ([`ControlMsg`]). Each message starts with a type byte; `RequestKeyframe`
+//! is that byte alone.
 
 use std::fmt;
 
@@ -74,9 +78,58 @@ impl FrameHeader {
     }
 }
 
+/// Client → server messages on the control stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlMsg {
+    /// The client can't decode until it gets a keyframe.
+    RequestKeyframe,
+}
+
+const CONTROL_REQUEST_KEYFRAME: u8 = 0x01;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnknownControlMsg(pub u8);
+
+impl fmt::Display for UnknownControlMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown control message type 0x{:02x}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownControlMsg {}
+
+impl ControlMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            ControlMsg::RequestKeyframe => vec![CONTROL_REQUEST_KEYFRAME],
+        }
+    }
+
+    /// Reads one message from the start of `b`. Returns the message and how many
+    /// bytes it used, or `Ok(None)` if `b` doesn't hold a whole message yet.
+    pub fn decode(b: &[u8]) -> Result<Option<(Self, usize)>, UnknownControlMsg> {
+        match b.first() {
+            None => Ok(None),
+            Some(&CONTROL_REQUEST_KEYFRAME) => Ok(Some((ControlMsg::RequestKeyframe, 1))),
+            Some(&t) => Err(UnknownControlMsg(t)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_round_trip() {
+        let b = ControlMsg::RequestKeyframe.encode();
+        assert_eq!(b, [0x01]);
+        assert_eq!(ControlMsg::decode(&b), Ok(Some((ControlMsg::RequestKeyframe, 1))));
+        // Two messages back to back: decode reads only the first.
+        assert_eq!(ControlMsg::decode(&[0x01, 0x01]), Ok(Some((ControlMsg::RequestKeyframe, 1))));
+        assert_eq!(ControlMsg::decode(&[]), Ok(None));
+        assert_eq!(ControlMsg::decode(&[0x7f]), Err(UnknownControlMsg(0x7f)));
+    }
 
     #[test]
     fn round_trip() {

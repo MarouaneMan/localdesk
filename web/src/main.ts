@@ -1,13 +1,33 @@
-import { errorText, receive } from "./connection";
+import { errorText, openControl, receive, type Frame } from "./connection";
+import { Decoder } from "./decoder";
+import { JitterBuffer, type JitterCounters } from "./jitter";
+import { Renderer } from "./renderer";
 import { Stats, type Snapshot } from "./stats";
 
 const SERVER_URL = `https://${location.hostname}:4433/`;
 
 const $ = (id: string) => document.getElementById(id)!;
 const status = $("status");
-const counter = $("counter");
 const table = $("stats");
 const logEl = $("log");
+const panel = $("panel");
+const renderer = new Renderer($("video") as HTMLCanvasElement);
+
+// Stats panel toggle, remembered per browser.
+const PANEL_KEY = "screenshare.panelHidden";
+try {
+  panel.classList.toggle("hidden", localStorage.getItem(PANEL_KEY) === "1");
+} catch {
+  // storage blocked: keep the default
+}
+$("toggle").addEventListener("click", () => {
+  const hidden = panel.classList.toggle("hidden");
+  try {
+    localStorage.setItem(PANEL_KEY, hidden ? "1" : "0");
+  } catch {
+    // ignore
+  }
+});
 
 // iPhone has no console without Web Inspector, so errors go on the page.
 function log(msg: string): void {
@@ -27,20 +47,27 @@ window.addEventListener("unhandledrejection", (e) => {
   log(`unhandled: ${msg}`);
 });
 
-function render(s: Snapshot, rttMs: number | null): void {
-  counter.textContent = String(s.lastSeq);
+const ms = (avg: number, max: number) => `avg ${avg.toFixed(1)} · max ${max.toFixed(1)} ms`;
+
+function render(s: Snapshot, j: JitterCounters, rttMs: number | null): void {
   const rows: [string, string][] = [
-    ["fps", s.fps.toFixed(1)],
+    ["decoded fps", s.decodedFps.toFixed(1)],
+    ["received fps", s.fps.toFixed(1)],
     ["bitrate", `${s.mbps.toFixed(1)} Mbit/s`],
-    ["keyframes/s", String(s.keyframes)],
-    ["delay above best", `avg ${s.delayAvgMs.toFixed(1)} ms · max ${s.delayMaxMs.toFixed(1)} ms`],
+    ["arrival → shown", ms(s.latencyAvgMs, s.latencyMaxMs)],
+    ["buffer wait", ms(s.waitAvgMs, s.waitMaxMs)],
+    ["delay above best", ms(s.delayAvgMs, s.delayMaxMs)],
     ["jitter", `${s.jitterMs.toFixed(2)} ms`],
     ["rtt", rttMs === null ? "n/a" : `${rttMs.toFixed(1)} ms`],
-    ["received", String(s.received)],
+    ["dropped", `late ${j.late} · broken ${j.broken}`],
+    ["keyframe requests", String(j.keyframeRequests)],
+    ["gaps", String(j.gaps)],
     ["out of order", String(s.outOfOrder)],
-    ["missing", String(s.missing)],
-    ["corrupt", String(s.corrupt)],
+    ["received", `${s.received} (last seq ${s.lastSeq})`],
+    ["keyframes/s", String(s.keyframes)],
   ];
+  if (s.badLength) rows.push(["bad length", String(s.badLength)]);
+  if (j.duplicates) rows.push(["duplicates", String(j.duplicates)]);
   table.replaceChildren(
     ...rows.map(([k, v]) => {
       const tr = document.createElement("tr");
@@ -67,7 +94,32 @@ async function session(): Promise<void> {
   status.textContent = `connecting to ${SERVER_URL}`;
   const wt = new WebTransport(SERVER_URL);
   const stats = new Stats();
-  const timer = setInterval(async () => render(stats.snapshot(), await rtt(wt)), 1000);
+  const control = openControl(wt, log);
+
+  // network → jitter buffer (reorders) → decoder → canvas
+  const decoder = new Decoder({
+    output: (vf, arrivalMs) => {
+      renderer.draw(vf);
+      if (arrivalMs !== undefined) stats.displayed(performance.now() - arrivalMs);
+    },
+    broken: (reason) => {
+      log(reason);
+      jitter.markBroken();
+    },
+    log,
+  });
+  const jitter: JitterBuffer<Frame> = new JitterBuffer<Frame>({
+    release: (frame, waitMs) => {
+      stats.released(waitMs);
+      decoder.decode(frame);
+    },
+    requestKeyframe: (reason) => {
+      log(`keyframe request: ${reason}`);
+      control.requestKeyframe();
+    },
+  });
+
+  const timer = setInterval(async () => render(stats.snapshot(), jitter.counters, await rtt(wt)), 1000);
   try {
     wt.ready.then(
       () => {
@@ -76,10 +128,18 @@ async function session(): Promise<void> {
       },
       () => {}, // the failure is reported by receive() below
     );
-    await receive(wt, { onFrame: (f) => stats.add(f), onError: log });
+    await receive(wt, {
+      onFrame: (f) => {
+        stats.add(f);
+        jitter.push(f);
+      },
+      onError: log,
+    });
     log("session closed");
   } finally {
     clearInterval(timer);
+    jitter.close();
+    decoder.close();
     try {
       wt.close();
     } catch {
@@ -92,6 +152,10 @@ async function session(): Promise<void> {
 (async () => {
   if (typeof WebTransport === "undefined") {
     status.textContent = "this browser has no WebTransport";
+    return;
+  }
+  if (typeof VideoDecoder === "undefined") {
+    status.textContent = "this browser has no WebCodecs VideoDecoder";
     return;
   }
   for (;;) {

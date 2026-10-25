@@ -14,7 +14,33 @@ export interface Snapshot {
   outOfOrder: number;
   /** Seqs skipped over that haven't arrived (yet). */
   missing: number;
-  corrupt: number;
+  /** Payload length didn't match the header. */
+  badLength: number;
+  /** Frames drawn per second. */
+  decodedFps: number;
+  /** Time frames spent in the jitter buffer (avg/max over the last second). */
+  waitAvgMs: number;
+  waitMaxMs: number;
+  /** Last byte arrived → frame drawn (avg/max over the last second). */
+  latencyAvgMs: number;
+  latencyMaxMs: number;
+}
+
+/** Average and max of the values added since the last take(). */
+class Window {
+  private n = 0;
+  private sum = 0;
+  private max = 0;
+  add(v: number): void {
+    this.n++;
+    this.sum += v;
+    this.max = Math.max(this.max, v);
+  }
+  take(): { n: number; avg: number; max: number } {
+    const r = { n: this.n, avg: this.n ? this.sum / this.n : 0, max: this.max };
+    this.n = this.sum = this.max = 0;
+    return r;
+  }
 }
 
 /**
@@ -25,7 +51,7 @@ export interface Snapshot {
 export class Stats {
   private received = 0;
   private outOfOrder = 0;
-  private corrupt = 0;
+  private badLength = 0;
   private maxSeq = -1;
   private missingSeqs = new Set<number>();
   private minDelay = Infinity;
@@ -39,13 +65,25 @@ export class Stats {
   private windowDelaySum = 0;
   private windowDelayMax = 0;
   private windowStart = performance.now();
+  private wait = new Window();
+  private latency = new Window();
+
+  /** A frame left the jitter buffer after `ms`. */
+  released(ms: number): void {
+    this.wait.add(ms);
+  }
+
+  /** A frame was drawn `ms` after its data arrived. */
+  displayed(ms: number): void {
+    this.latency.add(ms);
+  }
 
   add({ header, payload, arrivalMs }: Frame): void {
     this.received++;
     this.windowFrames++;
     this.windowBytes += payload.length;
     if (header.keyframe) this.windowKeyframes++;
-    if (!payloadOk(header.seq, header.payloadLen, payload)) this.corrupt++;
+    if (payload.length !== header.payloadLen) this.badLength++;
 
     // Ordering and gaps.
     if (header.seq > this.maxSeq) {
@@ -75,6 +113,8 @@ export class Stats {
   snapshot(): Snapshot {
     const now = performance.now();
     const secs = (now - this.windowStart) / 1000;
+    const wait = this.wait.take();
+    const latency = this.latency.take();
     const s: Snapshot = {
       lastSeq: this.maxSeq,
       received: this.received,
@@ -86,18 +126,16 @@ export class Stats {
       jitterMs: this.jitter,
       outOfOrder: this.outOfOrder,
       missing: this.missingSeqs.size,
-      corrupt: this.corrupt,
+      badLength: this.badLength,
+      decodedFps: latency.n / secs,
+      waitAvgMs: wait.avg,
+      waitMaxMs: wait.max,
+      latencyAvgMs: latency.avg,
+      latencyMaxMs: latency.max,
     };
     this.windowFrames = this.windowBytes = this.windowKeyframes = 0;
     this.windowDelaySum = this.windowDelayMax = 0;
     this.windowStart = now;
     return s;
   }
-}
-
-/** The fake source fills byte i of frame seq with (seq + i) & 0xff; check both ends. */
-function payloadOk(seq: number, len: number, p: Uint8Array): boolean {
-  if (p.length !== len) return false;
-  if (len === 0) return true;
-  return p[0] === (seq & 0xff) && p[len - 1] === ((seq + len - 1) & 0xff);
 }

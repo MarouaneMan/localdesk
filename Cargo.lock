@@ -1069,6 +1069,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "clap",
+ "h264",
  "proto",
  "tokio",
  "tracing",

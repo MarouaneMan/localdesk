@@ -1,54 +1,45 @@
-//! Fake video frames, until real capture + encoding exists.
+//! Fake video frames, not decodable; useful to test the transport alone.
 //! Sizes roughly mimic H.264 at 60fps: 20–80 KB per frame and a ~300 KB
-//! keyframe every 60 frames. Byte `i` of frame `seq` is `(seq + i) as u8`,
-//! so the client can check that payloads arrive intact.
-
-use std::time::Duration;
+//! keyframe every 60 frames. Byte `i` of frame `n` is `(n + i) as u8`.
 
 use bytes::Bytes;
-use proto::FrameHeader;
-use tokio::time::MissedTickBehavior;
-use tracing::info;
-use transport::Session;
 
-use crate::clock;
+use crate::source::Source;
 
 const KEYFRAME_INTERVAL: u32 = 60;
 const KEYFRAME_SIZE: usize = 300_000;
 const MIN_SIZE: usize = 20_000;
 const MAX_SIZE: usize = 80_000;
 
-/// Sends frames to `session` at `fps` until the connection fails.
-pub async fn stream(session: &Session, fps: u32) -> anyhow::Result<()> {
-    let mut tick = tokio::time::interval(Duration::from_secs(1) / fps);
-    // If we fall behind, skip ticks instead of sending a burst to catch up.
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-    for seq in 0u32.. {
-        tick.tick().await;
-        let payload = make_payload(seq);
-        let header = FrameHeader {
-            keyframe: seq.is_multiple_of(KEYFRAME_INTERVAL),
-            seq,
-            timestamp_us: clock::now_us(),
-            payload_len: payload.len() as u32,
-        };
-        session.send_frame(header, payload).await?;
-        let sent = seq + 1;
-        if sent.is_multiple_of(fps * 5) {
-            info!(remote = %session.remote(), "sent {sent} frames");
-        }
-    }
-    Ok(())
+#[derive(Default)]
+pub struct FakeSource {
+    n: u32,
+    /// Frames since the last keyframe.
+    since_key: u32,
+    force_key: bool,
 }
 
-fn make_payload(seq: u32) -> Bytes {
-    let len = if seq.is_multiple_of(KEYFRAME_INTERVAL) {
-        KEYFRAME_SIZE
-    } else {
-        MIN_SIZE + (hash(seq) as usize % (MAX_SIZE - MIN_SIZE))
-    };
-    (0..len).map(|i| seq.wrapping_add(i as u32) as u8).collect::<Vec<u8>>().into()
+impl Source for FakeSource {
+    fn next_frame(&mut self) -> (bool, Bytes) {
+        let key = self.force_key || self.since_key.is_multiple_of(KEYFRAME_INTERVAL);
+        if key {
+            self.since_key = 0;
+        }
+        self.force_key = false;
+        self.since_key += 1;
+        let payload = make_payload(self.n, key);
+        self.n = self.n.wrapping_add(1);
+        (key, payload)
+    }
+
+    fn request_keyframe(&mut self) {
+        self.force_key = true;
+    }
+}
+
+fn make_payload(n: u32, key: bool) -> Bytes {
+    let len = if key { KEYFRAME_SIZE } else { MIN_SIZE + (hash(n) as usize % (MAX_SIZE - MIN_SIZE)) };
+    (0..len).map(|i| n.wrapping_add(i as u32) as u8).collect::<Vec<u8>>().into()
 }
 
 /// Small deterministic hash so frame sizes vary without a `rand` dependency.

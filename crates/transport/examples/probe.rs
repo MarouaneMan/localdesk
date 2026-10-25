@@ -1,5 +1,6 @@
 //! Command-line test client: connects like the web page does, reads frames
-//! for a few seconds and prints what arrived. Skips certificate checks.
+//! for a few seconds and prints what arrived. Halfway through it sends one
+//! keyframe request on the control stream. Skips certificate checks.
 //! Usage: cargo run -p transport --example probe -- [url] [seconds]
 
 use std::{
@@ -7,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use proto::{FrameHeader, HEADER_LEN};
+use proto::{ControlMsg, FrameHeader, HEADER_LEN};
 use tokio::io::AsyncReadExt;
 use wtransport::{ClientConfig, Endpoint};
 
@@ -34,6 +35,23 @@ async fn main() -> anyhow::Result<()> {
     let totals = Arc::new(Mutex::new(Totals::default()));
     let start = Instant::now();
     let deadline = start + Duration::from_secs(secs);
+
+    let control_conn = conn.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(secs) / 2).await;
+        let result = async {
+            let (mut send, _recv) = control_conn.open_bi().await?.await?;
+            send.write_all(&ControlMsg::RequestKeyframe.encode()).await?;
+            println!("sent keyframe request at {:.1}s", start.elapsed().as_secs_f64());
+            // Keep the stream open; dropping it would reset it.
+            std::future::pending::<()>().await;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            println!("control stream failed: {e}");
+        }
+    });
     while let Ok(stream) = tokio::time::timeout_at(deadline.into(), conn.accept_uni()).await {
         let mut stream = stream?;
         let totals = totals.clone();
@@ -43,9 +61,7 @@ async fn main() -> anyhow::Result<()> {
                 return;
             }
             let Ok(h) = FrameHeader::decode(&buf) else { return };
-            let payload = &buf[HEADER_LEN..];
-            let ok = payload.len() == h.payload_len as usize
-                && payload.iter().enumerate().all(|(i, &b)| b == h.seq.wrapping_add(i as u32) as u8);
+            let ok = buf.len() - HEADER_LEN == h.payload_len as usize;
             let mut t = totals.lock().unwrap();
             t.frames += 1;
             t.bytes += buf.len() as u64;
