@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Screenshare</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin: 0; padding: 16px; background: #111; color: #ddd; font: 16px/1.4 ui-monospace, Menlo, monospace; }
+      #status { color: #8a8; }
+      #counter { font-size: 72px; font-weight: bold; margin: 8px 0; font-variant-numeric: tabular-nums; }
+      table { border-collapse: collapse; }
+      th { text-align: left; font-weight: normal; color: #888; padding: 2px 16px 2px 0; }
+      td { font-variant-numeric: tabular-nums; }
+      #log { color: #c88; font-size: 12px; white-space: pre-wrap; margin-top: 16px; }
+    </style>
+  </head>
+  <body>
+    <div id="status">loading…</div>
+    <div id="counter">–</div>
+    <table id="stats"></table>
+    <pre id="log"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

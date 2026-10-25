@@ -1,0 +1,16 @@
+[package]
+name = "transport"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+proto = { workspace = true }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+wtransport = { workspace = true }
+
+[dev-dependencies]
+# Only for examples/probe.rs (skips cert checks on the local test client).
+wtransport = { workspace = true, features = ["dangerous-configuration"] }
