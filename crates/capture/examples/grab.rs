@@ -1,6 +1,6 @@
 //! Captures the screen into CUDA and prints what arrives.
 //!
-//! cargo run -p capture --example grab -- [--seconds 5] [--png shot.png] [--verbose]
+//! cargo run -p capture --example grab -- [--seconds 5] [--png shot.png] [--size 1920x1080|native] [--verbose]
 //!
 //! Prints the negotiated format and modifier, then once per second: fps and average/max frame
 //! interval. `--png` copies one frame back to the CPU (debug only) after the first second.
@@ -23,6 +23,9 @@ struct Args {
     /// EGL/CUDA details and negotiation steps.
     #[arg(long)]
     verbose: bool,
+    /// Output size, or "native" for no scaling.
+    #[arg(long, default_value = "1920x1080")]
+    size: capture::Size,
 }
 
 #[derive(Default)]
@@ -62,6 +65,8 @@ async fn main() -> Result<()> {
 
     let capture = Capture::start(Options {
         verbose: args.verbose,
+        size: args.size,
+        input: false,
     })
     .await?;
     let cpu_start = cpu_seconds();
@@ -144,7 +149,7 @@ async fn run(capture: &Capture, args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// Debug only: CPU copy of the newest frame. Assumes the slot holds GNOME's BGRx bytes.
+/// Debug only: CPU copy of the newest frame. The slot holds R, G, B, x bytes.
 fn save_png(capture: &Capture, path: &PathBuf) -> Result<()> {
     let frame = capture.gpu().lock_latest().context("no frame to save")?;
     let (w, h) = (frame.width(), frame.height());
@@ -154,7 +159,7 @@ fn save_png(capture: &Capture, path: &PathBuf) -> Result<()> {
         .as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|p| [p[2], p[1], p[0]])
+        .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
     let file = std::io::BufWriter::new(std::fs::File::create(path)?);
     let mut enc = png::Encoder::new(file, w, h);

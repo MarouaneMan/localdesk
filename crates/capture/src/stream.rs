@@ -1,6 +1,6 @@
 //! The PipeWire stream, on its own thread. Offers DMA-BUF only (BGRx/BGRA with the modifiers
 //! EGL can import), fixates the modifier when GNOME leaves the choice to us, and copies each
-//! frame into a `gpu` slot.
+//! frame into a `gpu` slot (scaled to the slot size).
 
 use std::cell::RefCell;
 use std::os::fd::OwnedFd;
@@ -24,6 +24,7 @@ pub struct Setup {
     pub fd: OwnedFd,
     pub node_id: u32,
     pub verbose: bool,
+    pub size: crate::Size,
     pub frames: watch::Sender<Option<FrameInfo>>,
     pub format: watch::Sender<Option<StreamFormat>>,
     pub quit: pw::channel::Receiver<()>,
@@ -52,7 +53,13 @@ impl State {
 
 pub fn run(setup: Setup) -> Result<()> {
     // GL and CUDA contexts become current on this thread.
-    let importer = Importer::open(setup.verbose)?;
+    let importer = Importer::open(
+        setup.verbose,
+        match setup.size {
+            crate::Size::Native => None,
+            crate::Size::Scaled(w, h) => Some((w, h)),
+        },
+    )?;
     let mut offers = Vec::new();
     for (fmt, drm) in [
         (VideoFormat::BGRx, gpu::DRM_FORMAT_XRGB8888),
@@ -261,12 +268,17 @@ fn on_process(stream: &pw::stream::Stream, st: &mut State) {
     st.first_frame = false;
 
     match st.importer.import(&buf) {
-        Ok(Imported::Slot { slot, seq }) => {
+        Ok(Imported::Slot {
+            slot,
+            seq,
+            width,
+            height,
+        }) => {
             st.frames.send_replace(Some(FrameInfo {
                 slot,
                 seq,
-                width: buf.width,
-                height: buf.height,
+                width,
+                height,
                 captured_at: Instant::now(),
             }));
         }

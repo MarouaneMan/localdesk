@@ -1,10 +1,13 @@
-import { errorText, openControl, receive, type Frame } from "./connection";
+import { chooseTransport, connect, errorText, type Conn, type Frame } from "./connection";
 import { Decoder } from "./decoder";
+import { encodeClick, encodeMove, encodeRequestKeyframe, encodeSuspend } from "./protocol";
 import { JitterBuffer, type JitterCounters } from "./jitter";
 import { Renderer } from "./renderer";
 import { Stats, type Snapshot } from "./stats";
+import { Trackpad } from "./trackpad";
 
-const SERVER_URL = `https://${location.hostname}:4433/`;
+const SERVER_PORT = 4433; // UDP for WebTransport, TCP for WebSocket
+const TRANSPORT = chooseTransport();
 
 const $ = (id: string) => document.getElementById(id)!;
 const status = $("status");
@@ -13,10 +16,10 @@ const logEl = $("log");
 const panel = $("panel");
 const renderer = new Renderer($("video") as HTMLCanvasElement);
 
-// Stats panel toggle, remembered per browser.
+// Stats panel toggle, remembered per browser; hidden by default.
 const PANEL_KEY = "screenshare.panelHidden";
 try {
-  panel.classList.toggle("hidden", localStorage.getItem(PANEL_KEY) === "1");
+  panel.classList.toggle("hidden", localStorage.getItem(PANEL_KEY) !== "0");
 } catch {
   // storage blocked: keep the default
 }
@@ -46,6 +49,47 @@ window.addEventListener("unhandledrejection", (e) => {
   if (isForeign(msg)) return e.preventDefault();
   log(`unhandled: ${msg}`);
 });
+
+// Keep the screen on: a locked iPhone suspends the page, which stops reading frames.
+// First the Screen Wake Lock API; if the browser refuses it (iOS Safari does here), a tiny
+// muted looping video, since iOS doesn't auto-lock while a video plays. Both stop when the
+// page is hidden, so they start again when it's visible, and on a tap (in case play() needs
+// one).
+const awakeVideo = $("awake") as HTMLVideoElement;
+let wakeLocked = false;
+let wakeLockRefused = false;
+
+async function keepAwake(fromTap = false): Promise<void> {
+  if (document.visibilityState !== "visible") return;
+  if (!wakeLockRefused && "wakeLock" in navigator) {
+    if (wakeLocked) return;
+    try {
+      const lock = await navigator.wakeLock.request("screen");
+      wakeLocked = true;
+      lock.addEventListener("release", () => {
+        wakeLocked = false;
+      });
+      log("wake lock on");
+      return;
+    } catch (e) {
+      wakeLockRefused = true;
+      log(`wake lock refused (${errorText(e)}): using a looping video`);
+    }
+  }
+  if (!awakeVideo.paused) return;
+  try {
+    await awakeVideo.play();
+    log("keep-awake video playing");
+  } catch (e) {
+    if (fromTap) log(`keep-awake video: ${errorText(e)}`);
+  }
+}
+awakeVideo.addEventListener("pause", () => {
+  if (document.visibilityState === "visible") log("keep-awake video paused (tap to restart)");
+});
+document.addEventListener("visibilitychange", () => void keepAwake());
+document.addEventListener("click", () => void keepAwake(true));
+void keepAwake();
 
 const ms = (avg: number, max: number) => `avg ${avg.toFixed(1)} · max ${max.toFixed(1)} ms`;
 
@@ -77,29 +121,43 @@ function render(s: Snapshot, j: JitterCounters, rttMs: number | null): void {
   );
 }
 
-/**
- * Smoothed RTT from the browser, where supported. Chrome has no WebTransport
- * getStats yet; Safari has it but reports 0, so 0 is treated as unknown.
- */
-async function rtt(wt: WebTransport): Promise<number | null> {
-  try {
-    const stats = await (wt as unknown as { getStats?: () => Promise<{ smoothedRtt?: number }> }).getStats?.();
-    return stats?.smoothedRtt || null;
-  } catch {
-    return null;
-  }
+$("suspend").addEventListener("click", () => {
+  if (!current) return log("suspend: not connected");
+  if (!confirm("Suspend the PC?")) return;
+  current.send(encodeSuspend());
+  log("suspend requested");
+});
+
+// Trackpad-style pointer, taps/long presses as clicks, pinch zoom (see trackpad.ts).
+let current: Conn | null = null;
+
+// Layout check after rotations: the video should fill the window, the page unzoomed.
+function logLayout(): void {
+  const v = window.visualViewport;
+  const r = $("video").getBoundingClientRect();
+  log(
+    `layout: window ${innerWidth}x${innerHeight}, video ${Math.round(r.left)},${Math.round(r.top)} ` +
+      `${Math.round(r.width)}x${Math.round(r.height)}` +
+      (v ? `, viewport scale ${v.scale.toFixed(2)} offset ${Math.round(v.offsetLeft)},${Math.round(v.offsetTop)}` : ""),
+  );
 }
+window.addEventListener("resize", () => setTimeout(logLayout, 300));
+const trackpad = new Trackpad($("video") as HTMLCanvasElement, {
+  move: (x, y) => current?.send(encodeMove(x, y)),
+  click: (button, x, y) => current?.send(encodeClick(button, x, y)),
+});
 
 async function session(): Promise<void> {
-  status.textContent = `connecting to ${SERVER_URL}`;
-  const wt = new WebTransport(SERVER_URL);
+  status.textContent = `connecting (${TRANSPORT}) to ${location.hostname}:${SERVER_PORT}`;
+  const conn = connect(TRANSPORT, location.hostname, SERVER_PORT, log);
+  current = conn;
   const stats = new Stats();
-  const control = openControl(wt, log);
 
   // network → jitter buffer (reorders) → decoder → canvas
   const decoder = new Decoder({
     output: (vf, arrivalMs) => {
-      renderer.draw(vf);
+      const resized = renderer.draw(vf);
+      if (resized) trackpad.apply();
       if (arrivalMs !== undefined) stats.displayed(performance.now() - arrivalMs);
     },
     broken: (reason) => {
@@ -115,20 +173,20 @@ async function session(): Promise<void> {
     },
     requestKeyframe: (reason) => {
       log(`keyframe request: ${reason}`);
-      control.requestKeyframe();
+      conn.send(encodeRequestKeyframe());
     },
   });
 
-  const timer = setInterval(async () => render(stats.snapshot(), jitter.counters, await rtt(wt)), 1000);
+  const timer = setInterval(async () => render(stats.snapshot(), jitter.counters, await conn.rttMs()), 1000);
   try {
-    wt.ready.then(
+    conn.ready.then(
       () => {
-        status.textContent = "connected";
-        log("connected");
+        status.textContent = `connected (${conn.kind})`;
+        log(`connected (${conn.kind})`);
       },
       () => {}, // the failure is reported by receive() below
     );
-    await receive(wt, {
+    await conn.receive({
       onFrame: (f) => {
         stats.add(f);
         jitter.push(f);
@@ -138,20 +196,17 @@ async function session(): Promise<void> {
     log("session closed");
   } finally {
     clearInterval(timer);
+    if (current === conn) current = null;
     jitter.close();
     decoder.close();
-    try {
-      wt.close();
-    } catch {
-      // already closed or failed
-    }
+    conn.close();
   }
 }
 
 // Reconnect forever, so restarting the server doesn't need a page reload.
 (async () => {
-  if (typeof WebTransport === "undefined") {
-    status.textContent = "this browser has no WebTransport";
+  if (TRANSPORT === "WebTransport" && typeof WebTransport === "undefined") {
+    status.textContent = "this browser has no WebTransport (try ?transport=ws)";
     return;
   }
   if (typeof VideoDecoder === "undefined") {

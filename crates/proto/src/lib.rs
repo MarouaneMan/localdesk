@@ -83,9 +83,28 @@ impl FrameHeader {
 pub enum ControlMsg {
     /// The client can't decode until it gets a keyframe.
     RequestKeyframe,
+    /// A click at a point of the picture: `x`, `y` from 0 (left/top) to 65535 (right/bottom).
+    Click { button: Button, x: u16, y: u16 },
+    /// Move the pointer to a point of the picture (same scale as `Click`).
+    Move { x: u16, y: u16 },
+    /// Suspend the PC (the client asked the user to confirm).
+    Suspend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
 }
 
 const CONTROL_REQUEST_KEYFRAME: u8 = 0x01;
+/// type, button (0 left, 1 right), x u16, y u16 (big-endian)
+const CONTROL_CLICK: u8 = 0x02;
+const CLICK_LEN: usize = 6;
+/// type, x u16, y u16 (big-endian)
+const CONTROL_MOVE: u8 = 0x03;
+const MOVE_LEN: usize = 5;
+const CONTROL_SUSPEND: u8 = 0x04;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct UnknownControlMsg(pub u8);
@@ -102,6 +121,21 @@ impl ControlMsg {
     pub fn encode(&self) -> Vec<u8> {
         match self {
             ControlMsg::RequestKeyframe => vec![CONTROL_REQUEST_KEYFRAME],
+            ControlMsg::Click { button, x, y } => {
+                let [x0, x1] = x.to_be_bytes();
+                let [y0, y1] = y.to_be_bytes();
+                let b = match button {
+                    Button::Left => 0,
+                    Button::Right => 1,
+                };
+                vec![CONTROL_CLICK, b, x0, x1, y0, y1]
+            }
+            ControlMsg::Move { x, y } => {
+                let [x0, x1] = x.to_be_bytes();
+                let [y0, y1] = y.to_be_bytes();
+                vec![CONTROL_MOVE, x0, x1, y0, y1]
+            }
+            ControlMsg::Suspend => vec![CONTROL_SUSPEND],
         }
     }
 
@@ -111,6 +145,24 @@ impl ControlMsg {
         match b.first() {
             None => Ok(None),
             Some(&CONTROL_REQUEST_KEYFRAME) => Ok(Some((ControlMsg::RequestKeyframe, 1))),
+            Some(&CONTROL_CLICK) if b.len() < CLICK_LEN => Ok(None),
+            Some(&CONTROL_CLICK) => {
+                let button = match b[1] {
+                    0 => Button::Left,
+                    1 => Button::Right,
+                    t => return Err(UnknownControlMsg(t)),
+                };
+                let x = u16::from_be_bytes([b[2], b[3]]);
+                let y = u16::from_be_bytes([b[4], b[5]]);
+                Ok(Some((ControlMsg::Click { button, x, y }, CLICK_LEN)))
+            }
+            Some(&CONTROL_MOVE) if b.len() < MOVE_LEN => Ok(None),
+            Some(&CONTROL_MOVE) => {
+                let x = u16::from_be_bytes([b[1], b[2]]);
+                let y = u16::from_be_bytes([b[3], b[4]]);
+                Ok(Some((ControlMsg::Move { x, y }, MOVE_LEN)))
+            }
+            Some(&CONTROL_SUSPEND) => Ok(Some((ControlMsg::Suspend, 1))),
             Some(&t) => Err(UnknownControlMsg(t)),
         }
     }
@@ -129,6 +181,26 @@ mod tests {
         assert_eq!(ControlMsg::decode(&[0x01, 0x01]), Ok(Some((ControlMsg::RequestKeyframe, 1))));
         assert_eq!(ControlMsg::decode(&[]), Ok(None));
         assert_eq!(ControlMsg::decode(&[0x7f]), Err(UnknownControlMsg(0x7f)));
+    }
+
+    #[test]
+    fn click_round_trip() {
+        let m = ControlMsg::Click { button: Button::Right, x: 0x1234, y: 65535 };
+        let b = m.encode();
+        assert_eq!(b, [0x02, 1, 0x12, 0x34, 0xff, 0xff]);
+        assert_eq!(ControlMsg::decode(&b), Ok(Some((m, 6))));
+        assert_eq!(ControlMsg::decode(&b[..4]), Ok(None)); // incomplete
+        assert_eq!(ControlMsg::decode(&[0x02, 7, 0, 0, 0, 0]), Err(UnknownControlMsg(7)));
+    }
+
+    #[test]
+    fn move_round_trip() {
+        let m = ControlMsg::Move { x: 1, y: 0xabcd };
+        let b = m.encode();
+        assert_eq!(b, [0x03, 0, 1, 0xab, 0xcd]);
+        assert_eq!(ControlMsg::decode(&b), Ok(Some((m, 5))));
+        assert_eq!(ControlMsg::decode(&b[..3]), Ok(None));
+        assert_eq!(ControlMsg::decode(&[0x04]), Ok(Some((ControlMsg::Suspend, 1))));
     }
 
     #[test]

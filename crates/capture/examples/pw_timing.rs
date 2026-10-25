@@ -111,7 +111,7 @@ struct State {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let portal = Portal::open().await?;
+    let portal = Portal::open(false).await?;
     let fd = portal.pipewire_fd().await?;
     let node_id = portal.node_id;
     let seconds = args.seconds;

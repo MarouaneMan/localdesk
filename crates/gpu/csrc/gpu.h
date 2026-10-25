@@ -1,11 +1,13 @@
 // GPU side of the capture path.
 //
-// DMA-BUF -> EGLImage -> GL texture (a view on GNOME's buffer) -> glCopyImageSubData into one
-// of GPU_SLOTS GL-allocated textures -> CUDA reads that slot as a CUarray.
-// CUDA refuses to register the DMA-BUF texture itself, so the one GPU copy is needed.
+// DMA-BUF -> EGLImage -> GL texture (a view on GNOME's buffer) -> glBlitFramebuffer (bilinear
+// downscale) into one of GPU_SLOTS GL-allocated textures -> CUDA reads that slot as a CUarray
+// -> NVENC encodes it to H.264.
+// CUDA refuses to register the DMA-BUF texture itself, so the one GPU pass is needed anyway.
 //
 // Threads: gpu_open and gpu_import use the GL context and must run on the same thread (the
-// capture thread). gpu_lock_latest / gpu_unlock / gpu_download may be called from any thread.
+// capture thread). gpu_lock_latest / gpu_unlock / gpu_download / gpu_enc_* may be called from
+// any thread (one thread at a time per gpu_enc).
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -42,14 +44,19 @@ typedef struct {
 #define GPU_BUSY -2 // no free slot (readers hold them); the frame was dropped
 
 // Opens an EGL device display on the GPU of CUDA device 0, a surfaceless GL context (left
-// current on the calling thread) and the CUDA primary context. verbose=1 prints details to
-// stderr. Returns NULL with a message in err on failure.
-gpu_ctx *gpu_open(int verbose, char *err, size_t errlen);
+// current on the calling thread) and the CUDA primary context, and creates the slots at
+// width x height (every frame is scaled to that size). width = height = 0: no scaling, the
+// slots follow the screen size (created on the first frame, recreated if it changes).
+// verbose=1 prints details to stderr. Returns NULL with a message in err on failure.
+gpu_ctx *gpu_open(int verbose, uint32_t width, uint32_t height, char *err, size_t errlen);
+
+// Current slot size (0x0 in native mode before the first frame).
+void gpu_size(gpu_ctx *g, uint32_t *width, uint32_t *height);
 
 // Modifiers EGL can import for this DRM fourcc (not external-only). Returns the count, or -1.
 int gpu_modifiers(gpu_ctx *g, uint32_t fourcc, uint64_t *out, int max);
 
-// Copies one DMA-BUF into a free slot and publishes it as the latest frame. When this returns
+// Scales one DMA-BUF into a free slot and publishes it as the latest frame. When this returns
 // the GL copy has finished, so the caller can give the DMA-BUF back to its producer.
 // EGLImages and textures are cached per fd. Capture thread only.
 int gpu_import(gpu_ctx *g, const gpu_dmabuf *in, gpu_frame *out, char *err, size_t errlen);
@@ -63,14 +70,39 @@ void gpu_forget(gpu_ctx *g, int fd);
 int gpu_lock_latest(gpu_ctx *g, gpu_frame *out);
 void gpu_unlock(gpu_ctx *g, int slot);
 
-// Debug only: copies a locked slot to host memory, as 4 bytes per pixel.
+// Debug only: copies a locked slot to host memory, as 4 bytes per pixel (R, G, B, x).
 int gpu_download(gpu_ctx *g, int slot, void *dst, size_t pitch, char *err, size_t errlen);
 
 // Releases the GL context from the capture thread, so gpu_close can run on another thread.
 void gpu_release_thread(gpu_ctx *g);
 
-// Frees everything. No slot may be locked.
+// Frees everything. No slot may be locked and every gpu_enc must be closed.
 void gpu_close(gpu_ctx *g);
+
+// ---- H.264 encoder (NVENC, libnvidia-encode.so.1 loaded at runtime) ----
+
+typedef struct gpu_enc gpu_enc;
+
+typedef struct {
+    const void *data; // Annex B access unit; valid until the next gpu_enc_frame or gpu_enc_close
+    size_t size;
+    int keyframe;     // IDR (with SPS/PPS in front)
+    double encode_ms; // map + encode + bitstream lock
+} gpu_packet;
+
+// Opens an encoder for width x height frames of g. bitrate in bit/s (CBR).
+gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitrate, char *err,
+                      size_t errlen);
+
+// Encodes the slot, which the caller holds with gpu_lock_latest; its size must be the
+// encoder's. Synchronous: when this returns NVENC no longer reads the slot. force_idr=1 makes
+// an IDR.
+int gpu_enc_frame(gpu_enc *e, int slot, int force_idr, gpu_packet *out, char *err, size_t errlen);
+
+// Times NVENC had to register a slot's CUarray again because its handle changed.
+uint64_t gpu_enc_reregistrations(gpu_enc *e);
+
+void gpu_enc_close(gpu_enc *e);
 
 #ifdef __cplusplus
 }

@@ -4,23 +4,30 @@
 
 use bytes::Bytes;
 
-use crate::source::Source;
+use crate::source::{Pacer, Source};
 
 const KEYFRAME_INTERVAL: u32 = 60;
 const KEYFRAME_SIZE: usize = 300_000;
 const MIN_SIZE: usize = 20_000;
 const MAX_SIZE: usize = 80_000;
 
-#[derive(Default)]
 pub struct FakeSource {
     n: u32,
     /// Frames since the last keyframe.
     since_key: u32,
     force_key: bool,
+    pacer: Pacer,
+}
+
+impl FakeSource {
+    pub fn new(fps: u32) -> Self {
+        FakeSource { n: 0, since_key: 0, force_key: false, pacer: Pacer::new(fps) }
+    }
 }
 
 impl Source for FakeSource {
-    fn next_frame(&mut self) -> (bool, Bytes) {
+    async fn next_frame(&mut self) -> anyhow::Result<(bool, Bytes)> {
+        self.pacer.wait().await;
         let key = self.force_key || self.since_key.is_multiple_of(KEYFRAME_INTERVAL);
         if key {
             self.since_key = 0;
@@ -29,7 +36,7 @@ impl Source for FakeSource {
         self.since_key += 1;
         let payload = make_payload(self.n, key);
         self.n = self.n.wrapping_add(1);
-        (key, payload)
+        Ok((key, payload))
     }
 
     fn request_keyframe(&mut self) {

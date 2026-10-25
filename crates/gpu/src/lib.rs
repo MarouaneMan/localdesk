@@ -1,16 +1,20 @@
-//! Screen frames on the GPU: DMA-BUF → EGLImage → GL texture → one GL copy into a slot
-//! texture that CUDA reads as a `CUarray`. The C side is `csrc/gpu.c`.
+//! Screen frames on the GPU: DMA-BUF → EGLImage → GL texture → one GL blit (bilinear scale)
+//! into a slot texture that CUDA reads as a `CUarray` → NVENC H.264. The C side is
+//! `csrc/gpu.c` and `csrc/enc.c`.
 //!
-//! - [`Importer`] lives on the capture thread (it holds the GL context) and copies each
+//! - [`Importer`] lives on the capture thread (it holds the GL context) and scales each
 //!   DMA-BUF into a free slot.
 //! - [`Gpu`] is a cloneable handle for readers: [`Gpu::lock_latest`] holds the newest frame's
 //!   slot until the returned [`Frame`] is dropped.
+//! - [`Encoder`] encodes locked frames to H.264 (Annex B), from any thread.
 
 use std::ffi::{c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
+use bytes::Bytes;
 
 pub const MAX_PLANES: usize = 4;
 pub const SLOTS: usize = 3;
@@ -69,7 +73,9 @@ const GPU_OK: c_int = 0;
 const GPU_BUSY: c_int = -2;
 
 unsafe extern "C" {
-    fn gpu_open(verbose: c_int, err: *mut c_char, errlen: usize) -> *mut Ctx;
+    fn gpu_open(verbose: c_int, width: u32, height: u32, err: *mut c_char, errlen: usize)
+    -> *mut Ctx;
+    fn gpu_size(g: *mut Ctx, width: *mut u32, height: *mut u32);
     fn gpu_modifiers(g: *mut Ctx, fourcc: u32, out: *mut u64, max: c_int) -> c_int;
     fn gpu_import(
         g: *mut Ctx,
@@ -91,6 +97,38 @@ unsafe extern "C" {
     ) -> c_int;
     fn gpu_release_thread(g: *mut Ctx);
     fn gpu_close(g: *mut Ctx);
+
+    fn gpu_enc_open(
+        g: *mut Ctx,
+        width: u32,
+        height: u32,
+        bitrate: u32,
+        err: *mut c_char,
+        errlen: usize,
+    ) -> *mut EncCtx;
+    fn gpu_enc_frame(
+        e: *mut EncCtx,
+        slot: c_int,
+        force_idr: c_int,
+        out: *mut RawPacket,
+        err: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
+    fn gpu_enc_reregistrations(e: *mut EncCtx) -> u64;
+    fn gpu_enc_close(e: *mut EncCtx);
+}
+
+#[repr(C)]
+struct EncCtx {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+struct RawPacket {
+    data: *const c_void,
+    size: usize,
+    keyframe: c_int,
+    encode_ms: f64,
 }
 
 struct ErrBuf([c_char; 256]);
@@ -135,17 +173,24 @@ pub struct Importer {
 /// What [`Importer::import`] did with a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Imported {
-    /// Copied into `slot` and published as the latest frame.
-    Slot { slot: usize, seq: u64 },
+    /// Scaled into `slot` (now `width`×`height`) and published as the latest frame.
+    Slot {
+        slot: usize,
+        seq: u64,
+        width: u32,
+        height: u32,
+    },
     /// Every slot was held by a reader; the frame was dropped.
     Busy,
 }
 
 impl Importer {
     /// Opens the EGL device display, GL context and CUDA context on the calling thread.
-    pub fn open(verbose: bool) -> Result<Self> {
+    /// Every frame is scaled to `size`; `None` keeps the screen's size (no scaling).
+    pub fn open(verbose: bool, size: Option<(u32, u32)>) -> Result<Self> {
         let mut err = ErrBuf::new();
-        let ctx = unsafe { gpu_open(verbose as c_int, err.ptr(), 256) };
+        let (width, height) = size.unwrap_or((0, 0));
+        let ctx = unsafe { gpu_open(verbose as c_int, width, height, err.ptr(), 256) };
         if ctx.is_null() {
             bail!("gpu_open: {}", err.message());
         }
@@ -173,7 +218,7 @@ impl Importer {
         Ok(out[..n as usize].to_vec())
     }
 
-    /// Copies the DMA-BUF into a free slot. When this returns, the DMA-BUF is no longer read.
+    /// Scales the DMA-BUF into a free slot. When this returns, the DMA-BUF is no longer read.
     pub fn import(&mut self, buf: &Dmabuf) -> Result<Imported> {
         let mut raw = RawFrame::default();
         let mut err = ErrBuf::new();
@@ -181,6 +226,8 @@ impl Importer {
             GPU_OK => Ok(Imported::Slot {
                 slot: raw.slot as usize,
                 seq: raw.seq,
+                width: raw.width,
+                height: raw.height,
             }),
             GPU_BUSY => Ok(Imported::Busy),
             _ => bail!("gpu_import: {}", err.message()),
@@ -207,6 +254,14 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// Current slot size: every frame is scaled to it. (0, 0) before the first frame when
+    /// opened without scaling.
+    pub fn size(&self) -> (u32, u32) {
+        let (mut w, mut h) = (0, 0);
+        unsafe { gpu_size(self.inner.0, &mut w, &mut h) };
+        (w, h)
+    }
+
     /// Locks the newest frame. `None` until the first frame arrives.
     pub fn lock_latest(&self) -> Option<Frame> {
         let mut raw = RawFrame::default();
@@ -237,12 +292,12 @@ impl Frame {
     pub fn height(&self) -> u32 {
         self.raw.height
     }
-    /// The slot as a `CUarray` (RGBA8 texels holding the screen's 4 bytes per pixel).
+    /// The slot as a `CUarray` (RGBA8 texels: R, G, B, x bytes).
     pub fn cuda_array(&self) -> *mut c_void {
         self.raw.array
     }
 
-    /// Debug only: copies the frame to host memory, 4 bytes per pixel, tightly packed.
+    /// Debug only: copies the frame to host memory, R, G, B, x bytes per pixel, tightly packed.
     pub fn download(&self) -> Result<Vec<u8>> {
         let pitch = self.raw.width as usize * 4;
         let mut out = vec![0u8; pitch * self.raw.height as usize];
@@ -267,5 +322,129 @@ impl Frame {
 impl Drop for Frame {
     fn drop(&mut self) {
         unsafe { gpu_unlock(self.inner.0, self.raw.slot) }
+    }
+}
+
+/// One encoded frame.
+#[derive(Debug, Clone)]
+pub struct Packet {
+    /// Annex B access unit (AUD first; SPS/PPS before the IDR of a keyframe).
+    pub data: Bytes,
+    pub keyframe: bool,
+    /// Map + encode + bitstream read, in ms.
+    pub encode_ms: f64,
+}
+
+/// H.264 encoder (NVENC) for the frames of a [`Gpu`]: High profile, CBR, no B-frames, IDR on
+/// request and every `idr_interval`. Opened on the first frame, at its size, and opened again
+/// if the frame size changes. Use it from one thread at a time.
+pub struct Encoder {
+    gpu: Gpu,
+    enc: *mut EncCtx, // null until the first frame
+    size: (u32, u32),
+    bitrate: u32,
+    idr_interval: Duration,
+    last_idr: Option<Instant>,
+    reregistrations: u64,
+}
+
+// The C encoder pushes the CUDA context on every call, so any thread may use it (one at a time).
+unsafe impl Send for Encoder {}
+
+impl Encoder {
+    /// `bitrate` in bit/s. NVENC is opened by the first [`Encoder::encode`]; [`Encoder::check`]
+    /// opens a test session right away to catch a missing driver or library early.
+    pub fn new(gpu: &Gpu, bitrate: u32, idr_interval: Duration) -> Self {
+        Self {
+            gpu: gpu.clone(),
+            enc: std::ptr::null_mut(),
+            size: (0, 0),
+            bitrate,
+            idr_interval,
+            last_idr: None,
+            reregistrations: 0,
+        }
+    }
+
+    /// Opens and closes a small NVENC session with these settings.
+    pub fn check(gpu: &Gpu, bitrate: u32) -> Result<()> {
+        let mut e = Self::new(gpu, bitrate, Duration::MAX);
+        e.reopen((256, 256))
+    }
+
+    fn reopen(&mut self, size: (u32, u32)) -> Result<()> {
+        self.close();
+        let mut err = ErrBuf::new();
+        let enc =
+            unsafe { gpu_enc_open(self.gpu.inner.0, size.0, size.1, self.bitrate, err.ptr(), 256) };
+        if enc.is_null() {
+            bail!("gpu_enc_open: {}", err.message());
+        }
+        self.enc = enc;
+        self.size = size;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        if !self.enc.is_null() {
+            self.reregistrations += unsafe { gpu_enc_reregistrations(self.enc) };
+            unsafe { gpu_enc_close(self.enc) };
+            self.enc = std::ptr::null_mut();
+        }
+    }
+
+    /// Encodes a locked frame. The first frame, `force_idr` and the IDR interval give an IDR.
+    pub fn encode(&mut self, frame: &Frame, force_idr: bool) -> Result<Packet> {
+        if !Arc::ptr_eq(&frame.inner, &self.gpu.inner) {
+            bail!("frame from another Gpu");
+        }
+        let size = (frame.width(), frame.height());
+        let mut idr = force_idr || self.last_idr.is_none_or(|t| t.elapsed() >= self.idr_interval);
+        if self.enc.is_null() || size != self.size {
+            self.reopen(size)?;
+            idr = true;
+        }
+        let mut raw = RawPacket {
+            data: std::ptr::null(),
+            size: 0,
+            keyframe: 0,
+            encode_ms: 0.0,
+        };
+        let mut err = ErrBuf::new();
+        let rc = unsafe {
+            gpu_enc_frame(self.enc, frame.raw.slot, idr as c_int, &mut raw, err.ptr(), 256)
+        };
+        if rc != GPU_OK {
+            bail!("gpu_enc_frame: {}", err.message());
+        }
+        // Compressed bytes only (a few KB to ~100 KB), not a frame copy.
+        let data = Bytes::copy_from_slice(unsafe {
+            std::slice::from_raw_parts(raw.data.cast::<u8>(), raw.size)
+        });
+        let keyframe = raw.keyframe != 0;
+        if keyframe {
+            self.last_idr = Some(Instant::now());
+        }
+        Ok(Packet {
+            data,
+            keyframe,
+            encode_ms: raw.encode_ms,
+        })
+    }
+
+    /// Times a slot's CUarray changed handle and was registered with NVENC again.
+    pub fn reregistrations(&self) -> u64 {
+        let current = if self.enc.is_null() {
+            0
+        } else {
+            unsafe { gpu_enc_reregistrations(self.enc) }
+        };
+        self.reregistrations + current
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        self.close();
     }
 }

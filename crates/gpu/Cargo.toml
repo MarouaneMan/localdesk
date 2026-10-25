@@ -6,6 +6,7 @@ links = "gpu"
 
 [dependencies]
 anyhow = { workspace = true }
+bytes = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

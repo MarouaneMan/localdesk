@@ -1,5 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
-#include "gpu.h"
+#include "internal.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -21,14 +21,30 @@
 #define DRM_FORMAT_MOD_INVALID 0x00ffffffffffffffULL
 #define MAX_CACHED 16
 
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#endif
+#ifndef GL_COLOR_ATTACHMENT0
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+#ifndef GL_FRAMEBUFFER_COMPLETE
+#define GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
+
 // GL entry points, loaded with eglGetProcAddress (no libOpenGL link needed).
 typedef void (*PFN_glGenTextures)(GLsizei, GLuint *);
 typedef void (*PFN_glDeleteTextures)(GLsizei, const GLuint *);
 typedef void (*PFN_glBindTexture)(GLenum, GLuint);
 typedef void (*PFN_glTexParameteri)(GLenum, GLenum, GLint);
 typedef void (*PFN_glTexStorage2D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
-typedef void (*PFN_glCopyImageSubData)(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum,
-                                       GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei);
+typedef void (*PFN_glGenFramebuffers)(GLsizei, GLuint *);
+typedef void (*PFN_glDeleteFramebuffers)(GLsizei, const GLuint *);
+typedef void (*PFN_glBindFramebuffer)(GLenum, GLuint);
+typedef void (*PFN_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (*PFN_glCheckFramebufferStatus)(GLenum);
+typedef void (*PFN_glBlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint,
+                                      GLbitfield, GLenum);
 typedef void (*PFN_glFinish)(void);
 typedef GLenum (*PFN_glGetError)(void);
 typedef void (*PFN_glEGLImageTargetTexture2DOES)(GLenum, void *);
@@ -59,7 +75,13 @@ struct gpu_ctx {
     PFN_glBindTexture bind_texture;
     PFN_glTexParameteri tex_parameteri;
     PFN_glTexStorage2D tex_storage_2d;
-    PFN_glCopyImageSubData copy_image_sub_data;
+    PFN_glGenFramebuffers gen_framebuffers;
+    PFN_glDeleteFramebuffers delete_framebuffers;
+    PFN_glBindFramebuffer bind_framebuffer;
+    PFN_glFramebufferTexture2D framebuffer_texture_2d;
+    PFN_glCheckFramebufferStatus check_framebuffer_status;
+    PFN_glBlitFramebuffer blit_framebuffer;
+    GLuint read_fbo, draw_fbo;
     PFN_glFinish finish;
     PFN_glGetError get_error;
     PFN_glEGLImageTargetTexture2DOES image_target_texture;
@@ -73,6 +95,7 @@ struct gpu_ctx {
     // Slot state below is shared with reader threads, guarded by mu.
     pthread_mutex_t mu;
     slot slots[GPU_SLOTS];
+    int native;              // slots follow the input size (no scaling)
     uint32_t slot_w, slot_h; // 0 = slots not created
     int latest;              // -1 = no frame yet
     uint64_t seq;
@@ -101,6 +124,8 @@ static int has_ext(const char *list, const char *ext) {
     return 0;
 }
 
+static int create_slots(gpu_ctx *g, uint32_t w, uint32_t h, char *err, size_t errlen);
+
 #define CU_TRY(call)                                                              \
     do {                                                                          \
         CUresult r_ = (call);                                                     \
@@ -119,10 +144,15 @@ static int has_ext(const char *list, const char *ext) {
         }                                                                         \
     } while (0)
 
-gpu_ctx *gpu_open(int verbose, char *err, size_t errlen) {
+gpu_ctx *gpu_open(int verbose, uint32_t width, uint32_t height, char *err, size_t errlen) {
+    if ((!width) != (!height) || width > 8192 || height > 8192) {
+        seterr(err, errlen, "bad output size %ux%u", width, height);
+        return NULL;
+    }
     gpu_ctx *g = calloc(1, sizeof *g);
     if (!g) return NULL;
     g->verbose = verbose;
+    g->native = !width;
     g->latest = -1;
     pthread_mutex_init(&g->mu, NULL);
 
@@ -199,10 +229,24 @@ gpu_ctx *gpu_open(int verbose, char *err, size_t errlen) {
     LOAD(bind_texture, PFN_glBindTexture, "glBindTexture");
     LOAD(tex_parameteri, PFN_glTexParameteri, "glTexParameteri");
     LOAD(tex_storage_2d, PFN_glTexStorage2D, "glTexStorage2D");
-    LOAD(copy_image_sub_data, PFN_glCopyImageSubData, "glCopyImageSubData");
+    LOAD(gen_framebuffers, PFN_glGenFramebuffers, "glGenFramebuffers");
+    LOAD(delete_framebuffers, PFN_glDeleteFramebuffers, "glDeleteFramebuffers");
+    LOAD(bind_framebuffer, PFN_glBindFramebuffer, "glBindFramebuffer");
+    LOAD(framebuffer_texture_2d, PFN_glFramebufferTexture2D, "glFramebufferTexture2D");
+    LOAD(check_framebuffer_status, PFN_glCheckFramebufferStatus, "glCheckFramebufferStatus");
+    LOAD(blit_framebuffer, PFN_glBlitFramebuffer, "glBlitFramebuffer");
     LOAD(finish, PFN_glFinish, "glFinish");
     LOAD(get_error, PFN_glGetError, "glGetError");
     LOAD(image_target_texture, PFN_glEGLImageTargetTexture2DOES, "glEGLImageTargetTexture2DOES");
+
+    g->gen_framebuffers(1, &g->read_fbo);
+    g->gen_framebuffers(1, &g->draw_fbo);
+    if (!g->native) {
+        pthread_mutex_lock(&g->mu);
+        int rc = create_slots(g, width, height, err, errlen);
+        pthread_mutex_unlock(&g->mu);
+        if (rc) goto fail;
+    }
 
     if (verbose) {
         char name[128] = "?";
@@ -340,7 +384,7 @@ int gpu_import(gpu_ctx *g, const gpu_dmabuf *in, gpu_frame *out, char *err, size
 
     // Pick a slot that is neither the latest frame nor held by a reader.
     pthread_mutex_lock(&g->mu);
-    if (g->slot_w != in->width || g->slot_h != in->height) {
+    if (g->native && (g->slot_w != in->width || g->slot_h != in->height)) {
         for (int i = 0; i < GPU_SLOTS; i++) {
             if (g->slots[i].locks) {
                 pthread_mutex_unlock(&g->mu);
@@ -367,13 +411,30 @@ int gpu_import(gpu_ctx *g, const gpu_dmabuf *in, gpu_frame *out, char *err, size
         s->mapped = 0;
         s->array = NULL;
     }
-    // The one GPU copy: DMA-BUF texture -> slot texture. XR24 shows up in GL as GL_RGB, but
-    // the texels are 32-bit, and the driver accepts the copy into RGBA8.
-    g->copy_image_sub_data(src->tex, GL_TEXTURE_2D, 0, 0, 0, 0, s->tex, GL_TEXTURE_2D, 0, 0, 0, 0,
-                           (GLsizei)in->width, (GLsizei)in->height, 1);
+    // The one GPU pass: blit (bilinear scale) DMA-BUF texture -> slot texture. The blit
+    // converts by channel, so the slot holds R, G, B, 1 bytes (GL_RGBA8), not GNOME's BGRx.
+    g->bind_framebuffer(GL_READ_FRAMEBUFFER, g->read_fbo);
+    g->framebuffer_texture_2d(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src->tex, 0);
+    g->bind_framebuffer(GL_DRAW_FRAMEBUFFER, g->draw_fbo);
+    g->framebuffer_texture_2d(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->tex, 0);
+    GLenum rs = g->check_framebuffer_status(GL_READ_FRAMEBUFFER);
+    GLenum ds = g->check_framebuffer_status(GL_DRAW_FRAMEBUFFER);
+    if (rs != GL_FRAMEBUFFER_COMPLETE || ds != GL_FRAMEBUFFER_COMPLETE) {
+        seterr(err, errlen, "framebuffer incomplete: read 0x%x, draw 0x%x", rs, ds);
+        return GPU_ERR;
+    }
+    int same = g->slot_w == in->width && g->slot_h == in->height;
+    g->blit_framebuffer(0, 0, (GLint)in->width, (GLint)in->height, 0, 0, (GLint)g->slot_w,
+                        (GLint)g->slot_h, GL_COLOR_BUFFER_BIT, same ? GL_NEAREST : GL_LINEAR);
+    // Detach so GL holds no reference to the slot while CUDA maps it.
+    g->framebuffer_texture_2d(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    g->framebuffer_texture_2d(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    g->bind_framebuffer(GL_READ_FRAMEBUFFER, 0);
+    g->bind_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
     GLenum e = g->get_error();
     if (e != GL_NO_ERROR) {
-        seterr(err, errlen, "glCopyImageSubData failed: 0x%x", e);
+        seterr(err, errlen, "glBlitFramebuffer %ux%u -> %ux%u failed: 0x%x", in->width,
+               in->height, g->slot_w, g->slot_h, e);
         return GPU_ERR;
     }
     // Wait for the copy so the DMA-BUF can go back to GNOME right after we return.
@@ -481,6 +542,8 @@ void gpu_close(gpu_ctx *g) {
         pthread_mutex_lock(&g->mu);
         destroy_slots(g);
         pthread_mutex_unlock(&g->mu);
+        if (g->read_fbo) g->delete_framebuffers(1, &g->read_fbo);
+        if (g->draw_fbo) g->delete_framebuffers(1, &g->draw_fbo);
         for (int i = 0; i < g->n_cached; i++) {
             g->delete_textures(1, &g->cache[i].tex);
             g->destroy_image(g->dpy, g->cache[i].image);
@@ -492,4 +555,24 @@ void gpu_close(gpu_ctx *g) {
     if (g->cu) cuDevicePrimaryCtxRelease(g->dev);
     pthread_mutex_destroy(&g->mu);
     free(g);
+}
+
+void gpu_size(gpu_ctx *g, uint32_t *width, uint32_t *height) {
+    *width = g->slot_w;
+    *height = g->slot_h;
+}
+
+// For enc.c: the CUDA context and a locked slot's CUarray.
+CUcontext gpu_cuda_ctx(gpu_ctx *g) { return g->cu; }
+
+int gpu_verbose(gpu_ctx *g) { return g->verbose; }
+
+CUarray gpu_slot_array(gpu_ctx *g, int slot_index, uint32_t *width, uint32_t *height) {
+    if (slot_index < 0 || slot_index >= GPU_SLOTS) return NULL;
+    pthread_mutex_lock(&g->mu);
+    CUarray a = g->slots[slot_index].locks ? g->slots[slot_index].array : NULL;
+    *width = g->slot_w;
+    *height = g->slot_h;
+    pthread_mutex_unlock(&g->mu);
+    return a;
 }

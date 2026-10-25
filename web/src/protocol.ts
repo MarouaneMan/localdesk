@@ -36,6 +36,39 @@ export function decodeHeader(b: Uint8Array): FrameHeader {
 // Each message starts with a type byte.
 export const CONTROL_REQUEST_KEYFRAME = 0x01;
 
-export function encodeRequestKeyframe(): Uint8Array {
+export const CONTROL_CLICK = 0x02;
+export const CONTROL_MOVE = 0x03;
+export const CONTROL_SUSPEND = 0x04;
+
+export function encodeSuspend(): Uint8Array<ArrayBuffer> {
+  return new Uint8Array([CONTROL_SUSPEND]);
+}
+
+export function encodeRequestKeyframe(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([CONTROL_REQUEST_KEYFRAME]);
+}
+
+export type Button = "left" | "right";
+
+/** A click at (x, y) of the picture, each from 0 (left/top) to 1 (right/bottom). */
+export function encodeClick(button: Button, x: number, y: number): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(6);
+  const v = new DataView(b.buffer);
+  b[0] = CONTROL_CLICK;
+  b[1] = button === "left" ? 0 : 1;
+  v.setUint16(2, q(x));
+  v.setUint16(4, q(y));
+  return b;
+}
+
+const q = (f: number) => Math.round(Math.min(1, Math.max(0, f)) * 65535);
+
+/** Move the pointer to (x, y) of the picture, each from 0 to 1. */
+export function encodeMove(x: number, y: number): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(5);
+  const v = new DataView(b.buffer);
+  b[0] = CONTROL_MOVE;
+  v.setUint16(1, q(x));
+  v.setUint16(3, q(y));
+  return b;
 }

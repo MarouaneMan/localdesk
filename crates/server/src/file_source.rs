@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use bytes::Bytes;
 use tracing::info;
 
-use crate::source::Source;
+use crate::source::{Pacer, Source};
 
 /// The file's frames, loaded once and shared by all sessions.
 pub struct Clip {
@@ -32,21 +32,23 @@ pub struct FileSource {
     clip: Arc<Clip>,
     /// Index of the next frame to send.
     pos: usize,
+    pacer: Pacer,
 }
 
 impl FileSource {
-    pub fn new(clip: Arc<Clip>) -> Self {
+    pub fn new(clip: Arc<Clip>, fps: u32) -> Self {
         // Start on a keyframe so the client can decode from the first frame.
         let pos = clip.frames.iter().position(|(k, _)| *k).unwrap();
-        FileSource { clip, pos }
+        FileSource { clip, pos, pacer: Pacer::new(fps) }
     }
 }
 
 impl Source for FileSource {
-    fn next_frame(&mut self) -> (bool, Bytes) {
+    async fn next_frame(&mut self) -> anyhow::Result<(bool, Bytes)> {
+        self.pacer.wait().await;
         let frame = self.clip.frames[self.pos].clone();
         self.pos = (self.pos + 1) % self.clip.frames.len();
-        frame
+        Ok(frame)
     }
 
     fn request_keyframe(&mut self) {

@@ -21,8 +21,15 @@ tokio = { version = "1.54.0", features = ["full"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 wtransport = "0.7.2"
-ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "screencast"] }
+ashpd = { version = "0.13.13", default-features = false, features = ["tokio", "screencast", "remote_desktop"] }
 pipewire = { version = "0.10.1", features = ["v0_3_33"] }
 libspa = { version = "0.10.1", features = ["v0_3_75"] }
 cc = "1.10.0"
 png = "0.18.1"
+# Already used by ashpd; the server calls logind (suspend) with it.
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+# WebSocket fallback (iOS WebKit), TLS on the same cert; ring like wtransport.
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
