@@ -1,0 +1,11 @@
+[package]
+name = "gpu"
+version.workspace = true
+edition.workspace = true
+links = "gpu"
+
+[dependencies]
+anyhow = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }

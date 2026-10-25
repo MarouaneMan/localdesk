@@ -1,0 +1,18 @@
+[package]
+name = "capture"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpu = { workspace = true }
+anyhow = { workspace = true }
+ashpd = { workspace = true }
+pipewire = { workspace = true }
+libspa = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+clap = { workspace = true }
+png = { workspace = true }
+tracing-subscriber = { workspace = true }
