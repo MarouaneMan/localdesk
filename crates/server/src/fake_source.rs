@@ -34,8 +34,9 @@ pub async fn stream(session: &Session, fps: u32) -> anyhow::Result<()> {
             payload_len: payload.len() as u32,
         };
         session.send_frame(header, payload).await?;
-        if seq > 0 && seq.is_multiple_of(fps * 5) {
-            info!(remote = %session.remote(), "sent {seq} frames");
+        let sent = seq + 1;
+        if sent.is_multiple_of(fps * 5) {
+            info!(remote = %session.remote(), "sent {sent} frames");
         }
     }
     Ok(())
