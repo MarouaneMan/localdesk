@@ -14,8 +14,17 @@ function log(msg: string): void {
   const line = `${new Date().toLocaleTimeString()} ${msg}\n`;
   logEl.textContent = (line + (logEl.textContent ?? "")).slice(0, 5000);
 }
-window.addEventListener("error", (e) => log(`JS error: ${e.message} (${e.filename}:${e.lineno})`));
-window.addEventListener("unhandledrejection", (e) => log(`unhandled: ${errorText(e.reason)}`));
+// Brave on iOS injects a wallet script whose `ethereum` errors aren't ours.
+const isForeign = (msg: string) => msg.includes("ethereum");
+window.addEventListener("error", (e) => {
+  if (isForeign(String(e.message))) return e.preventDefault();
+  log(`JS error: ${e.message} (${e.filename}:${e.lineno})`);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const msg = errorText(e.reason);
+  if (isForeign(msg)) return e.preventDefault();
+  log(`unhandled: ${msg}`);
+});
 
 function render(s: Snapshot, rttMs: number | null): void {
   counter.textContent = String(s.lastSeq);
@@ -40,11 +49,14 @@ function render(s: Snapshot, rttMs: number | null): void {
   );
 }
 
-/** Smoothed RTT from the browser, where supported (Chrome has no WebTransport getStats yet). */
+/**
+ * Smoothed RTT from the browser, where supported. Chrome has no WebTransport
+ * getStats yet; Safari has it but reports 0, so 0 is treated as unknown.
+ */
 async function rtt(wt: WebTransport): Promise<number | null> {
   try {
     const stats = await (wt as unknown as { getStats?: () => Promise<{ smoothedRtt?: number }> }).getStats?.();
-    return stats?.smoothedRtt ?? null;
+    return stats?.smoothedRtt || null;
   } catch {
     return null;
   }

@@ -5,13 +5,22 @@
 //! so a large frame (keyframe) doesn't hold back the frames after it. The client
 //! may therefore receive frames out of order and has to sort that out.
 
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use bytes::Bytes;
 use proto::FrameHeader;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use wtransport::{Connection, Endpoint, Identity, ServerConfig, endpoint::IncomingSession, endpoint::endpoint_side};
+
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5);
+const KEEP_ALIVE: Duration = Duration::from_secs(1);
+/// Opening a stream waits for the client to grant more streams. If that takes
+/// longer than this, the client is falling behind and we log it.
+const SLOW_OPEN: Duration = Duration::from_millis(100);
 
 pub struct Server {
     endpoint: Endpoint<endpoint_side::Server>,
@@ -23,7 +32,15 @@ impl Server {
         let identity = Identity::load_pemfiles(cert, key)
             .await
             .with_context(|| format!("loading {} / {}", cert.display(), key.display()))?;
-        let config = ServerConfig::builder().with_bind_default(port).with_identity(identity).build();
+        let config = ServerConfig::builder()
+            .with_bind_default(port)
+            .with_identity(identity)
+            // Drop clients that vanish without closing (iPhone locked, Wi-Fi gone)
+            // after 5s instead of quinn's default 30s. Keep-alives stop a healthy
+            // but quiet connection from hitting that timeout.
+            .max_idle_timeout(Some(IDLE_TIMEOUT))?
+            .keep_alive_interval(Some(KEEP_ALIVE))
+            .build();
         let endpoint = Endpoint::server(config).with_context(|| format!("binding udp/{port}"))?;
         info!("WebTransport listening on udp/{port}");
         Ok(Server { endpoint })
@@ -62,7 +79,12 @@ impl Session {
     /// Fails when the connection is gone.
     pub async fn send_frame(&self, header: FrameHeader, payload: Bytes) -> anyhow::Result<()> {
         debug_assert_eq!(header.payload_len as usize, payload.len());
+        let start = Instant::now();
         let mut stream = self.conn.open_uni().await?.await?;
+        let waited = start.elapsed();
+        if waited > SLOW_OPEN {
+            warn!(seq = header.seq, remote = %self.remote(), "waited {waited:?} for the client to accept a new stream");
+        }
         tokio::spawn(async move {
             let result = async {
                 stream.write_all(&header.encode()).await?;
