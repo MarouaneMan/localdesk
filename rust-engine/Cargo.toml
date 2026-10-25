@@ -1,0 +1,13 @@
+[package]
+name = "rust-engine"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+tokio = { version = "1.54.0", features = ["full"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+wtransport = "0.7.2"
+
+[patch.crates-io]
+quinn-proto = { path = "patches/quinn-proto" }

@@ -1,0 +1,50 @@
+<!doctype html>
+<meta name=viewport content="width=device-width">
+<pre id=log>page loaded</pre>
+<script>
+const log = m => document.getElementById('log').textContent += '\n' + m;
+window.onerror = (m, s, l) => {
+  if (String(m).includes("ethereum")) return true;
+  if (l) log('JS error: ' + m + ' line ' + l); 
+}
+
+window.onunhandledrejection = e => log('unhandled: ' + e.reason);
+
+(async () => {
+
+  log('start');
+    const stats = document.createElement('div');
+  stats.style.font = '24px monospace';
+  document.body.append(stats);
+  try {
+    const wt = new WebTransport('https://192.168.1.11:4433/');
+    wt.closed.then(() => log('closed'), e => log('closed with error: ' + e));
+    log('waiting ready')
+    await wt.ready; 
+    log('connected');
+
+    let count = 0, bytes = 0, keys = 0, lastPts = -1, outOfOrder = 0;
+    setInterval(() => {
+      stats.textContent = `${count} fps | ${(bytes * 8 / 1e6).toFixed(1)} Mbit/s | key ${keys} | out-of-order ${outOfOrder}`;
+      count = bytes = keys = 0;
+    }, 1000);
+
+    log('getReader');
+    const reader = wt.incomingUnidirectionalStreams.getReader();
+    for (;;) {
+      const { value: s, done } = await reader.read();
+      if (count === 0 && keys === 0) log('stream received');
+      if (done) break;
+      new Response(s).arrayBuffer().then(ab => {
+        const b = new Uint8Array(ab);
+        const pts = Number(new DataView(ab).getBigUint64(1));
+        if (pts < lastPts) outOfOrder++; else lastPts = pts;
+        count++; bytes += b.length; if (b[0] & 1) keys++;
+      });
+    }
+  } catch (e) {
+    log('error: ' + e.name + ' | ' + e.message);
+  }
+
+  })();
+</script>

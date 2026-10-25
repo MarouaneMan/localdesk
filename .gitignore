@@ -1,0 +1,6 @@
+target/
+node_modules/
+web/dist/
+certs/*.key
+certs/*.srl
+*.h264
