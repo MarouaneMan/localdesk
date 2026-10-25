@@ -1,9 +1,12 @@
 //! WebTransport server: accepts browser sessions and sends frames to them,
 //! one unidirectional stream per frame.
 //!
-//! Streams are opened in frame order, but each one is written in its own task,
-//! so a large frame (keyframe) doesn't hold back the frames after it. The client
-//! may therefore receive frames out of order and has to sort that out.
+//! Streams are opened in frame order and each one is written in its own task.
+//! Older frames get higher stream priority, so when bandwidth is short quinn
+//! sends bytes in frame order (a big keyframe goes out before the small frames
+//! after it, which can't be decoded without it anyway). A lost packet still
+//! only delays its own frame, so the client may sometimes get frames out of
+//! order and has to sort that out.
 //!
 //! The client sends control messages (keyframe requests) on one bidirectional
 //! stream that it opens; see [`Session::accept_control`].
@@ -118,6 +121,8 @@ impl Session {
         debug_assert_eq!(header.payload_len as usize, payload.len());
         let start = Instant::now();
         let mut stream = self.conn.open_uni().await?.await?;
+        // Lower seq = higher priority (quinn sends higher first). Wraps after ~1 year at 60 fps.
+        stream.set_priority(-((header.seq & 0x7fff_ffff) as i32));
         let waited = start.elapsed();
         if waited > SLOW_OPEN {
             warn!(seq = header.seq, remote = %self.remote(), "waited {waited:?} for the client to accept a new stream");
