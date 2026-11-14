@@ -15,6 +15,7 @@ transport = { workspace = true }
 h264 = { workspace = true }
 capture = { workspace = true }
 gpu = { workspace = true }
+hls = { workspace = true }
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }

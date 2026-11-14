@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use capture::{Capture, Frame, Options};
 use clap::Parser;
-use gpu::Encoder;
+use gpu::{Encoder, EncoderConfig};
 
 #[derive(Parser)]
 struct Args {
@@ -92,7 +92,7 @@ async fn main() -> Result<()> {
 }
 
 async fn run(capture: &Capture, args: &Args) -> Result<()> {
-    let mut encoder = Encoder::new(capture.gpu(), args.bitrate, Duration::from_secs(10));
+    let mut encoder = Encoder::new(capture.gpu(), EncoderConfig::LowLatency { bitrate: args.bitrate }, Duration::from_secs(10));
     let mut out = std::io::BufWriter::new(
         std::fs::File::create(&args.out).with_context(|| format!("create {}", args.out.display()))?,
     );

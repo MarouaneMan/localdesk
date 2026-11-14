@@ -84,14 +84,21 @@ async fn connection(sock: TcpStream, addr: SocketAddr, tls: TlsAcceptor) -> anyh
 }
 
 #[derive(Debug, Default, PartialEq)]
-struct Request {
-    method: String,
-    path: String,
-    range: Option<String>,
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub range: Option<String>,
+}
+
+impl Request {
+    /// The path without query or fragment.
+    pub fn file(&self) -> &str {
+        self.path.split(['?', '#']).next().unwrap_or("/")
+    }
 }
 
 /// Reads one request head; `None` if the connection closed before one started.
-async fn read_request<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> anyhow::Result<Option<Request>> {
+pub async fn read_request<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> anyhow::Result<Option<Request>> {
     let mut line = String::new();
     let mut total = 0;
     let mut req = Request::default();
@@ -127,24 +134,36 @@ async fn respond<W: AsyncWrite + Unpin>(w: &mut W, req: &Request) -> anyhow::Res
     if req.method != "GET" && req.method != "HEAD" {
         return simple(w, "405 Method Not Allowed", "Allow: GET, HEAD\r\n").await;
     }
-    let path = req.path.split(['?', '#']).next().unwrap_or("/");
+    let path = req.file();
     let path = if path == "/" { "/index.html" } else { path };
     let Some(&(_, body)) = ASSETS.iter().find(|(p, _)| *p == path) else {
         return simple(w, "404 Not Found", "").await;
     };
+    // Vite puts a content hash in every file name under /assets/, so those never change.
+    let cache = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+    send(w, req, content_type(path), cache, "", body).await
+}
+
+/// Answers a GET or HEAD with `body` (or the part of it a `Range` asks for). `extra` is more
+/// header lines, each ending in \r\n.
+pub async fn send<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    req: &Request,
+    content_type: &str,
+    cache: &str,
+    extra: &str,
+    body: &[u8],
+) -> anyhow::Result<()> {
     let len = body.len();
-    let (status, part, extra) = match req.range.as_deref().map(|r| parse_range(r, len)) {
+    let (status, part, range) = match req.range.as_deref().map(|r| parse_range(r, len)) {
         None => ("200 OK", body, String::new()),
         Some(Some((start, end))) => {
             ("206 Partial Content", &body[start..=end], format!("Content-Range: bytes {start}-{end}/{len}\r\n"))
         }
         Some(None) => return simple(w, "416 Range Not Satisfiable", &format!("Content-Range: bytes */{len}\r\n")).await,
     };
-    // Vite puts a content hash in every file name under /assets/, so those never change.
-    let cache = if path.starts_with("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nCache-Control: {cache}\r\n{extra}\r\n",
-        content_type(path),
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nCache-Control: {cache}\r\n{range}{extra}\r\n",
         part.len(),
     );
     w.write_all(head.as_bytes()).await?;
@@ -155,7 +174,7 @@ async fn respond<W: AsyncWrite + Unpin>(w: &mut W, req: &Request) -> anyhow::Res
     Ok(())
 }
 
-async fn simple<W: AsyncWrite + Unpin>(w: &mut W, status: &str, extra: &str) -> anyhow::Result<()> {
+pub async fn simple<W: AsyncWrite + Unpin>(w: &mut W, status: &str, extra: &str) -> anyhow::Result<()> {
     let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n{extra}\r\n");
     w.write_all(head.as_bytes()).await?;
     w.flush().await?;

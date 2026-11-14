@@ -1,13 +1,15 @@
 # LocalDesk
 
-Rust streaming server + browser client over WebTransport.
+Rust streaming server + browser client over WebTransport, plus an HLS stream with audio for TVs.
 
 ```
 crates/proto       wire format (frame header, control messages), shared with web/src/protocol.ts
 crates/transport   WebTransport (udp) + WebSocket (tcp) server on one port: frames out, control messages in
 crates/server      the `localdesk` binary: CLI, frame sources (live screen, H.264 file loop or fake frames), send loop
 crates/h264        Annex B splitter
-crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA
+crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA;
+                   audio: PipeWire capture of the default output's monitor
+crates/hls         TV stream pieces: AAC (bundled FDK), audio timeline, MPEG-TS muxer, segments + playlist
 crates/gpu         C library (EGL, GL, CUDA driver API, NVENC) behind a small Rust wrapper
 web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
 scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/localdesk
@@ -49,11 +51,40 @@ Working on it: `cargo run -p server -- [options]` runs the same binary from the 
 `cd web && npm run dev` serves the client on `https://<hostname>.local:8444` and reloads the
 page on every save; the server keeps running as usual (`--web-port 0` turns its own page off).
 
+## TV stream (HLS)
+
+The same `localdesk` also serves the screen **with sound** as HLS over plain HTTP, for TV and
+IPTV apps (replaces OBS's custom FFmpeg HLS output + `python3 -m http.server`):
+
+```
+http://<hostname>.local:8080/tv.m3u        channel list with one entry ("My PC"), for IPTV apps
+http://<hostname>.local:8080/stream.m3u8   the live playlist itself, for players that take a URL
+```
+
+Nothing is written to disk: segments are kept in memory (the playlist lists the last 3 of 2 s).
+The stream runs only while someone watches: the first playlist or segment request starts it
+(the first playlist request waits ~4 s for two segments), and it stops 30 s after the last
+request. Fetching `tv.m3u` alone doesn't start it. Delay is ~4–6 s, as with any HLS.
+
+- Video: its own NVENC session on the shared capture, H.264 High at `--hls-fps` (default 60)
+  whether or not the screen changes (the last frame repeats), so segments keep coming. Rate
+  control is quality-first: VBR aiming at constant quality `--hls-cq` (23), capped at
+  `--hls-max-bitrate` (20 Mbit/s) with a 2 s buffer, spatial AQ; an IDR starts every segment. A
+  still desktop takes ~1–3 Mbit/s, fast camera pans (football) go up to the cap.
+- Audio: what the PC plays (the default output's monitor, PipeWire resamples to 48 kHz
+  stereo), AAC-LC at `--hls-audio-bitrate` (160 kbit/s). The sample count is the audio clock,
+  checked against the wall clock: gaps (output switched, no audio at all) get silence, and a
+  sound card running fast loses samples, so audio stays within 150 ms of the video.
+- Broadcasts at 50 fps (most European football) judder slightly at 60; `--hls-fps 50` fixes it.
+- `--hls-port 0` turns the TV stream off. It needs `--source screen`.
+
 Server options:
 
 ```sh
 localdesk                                                   # live screen, H.264 1080p, CBR 16 Mbit/s, clicks
 localdesk --view-only                                       # no pointer control
+localdesk --hls-fps 50 --hls-max-bitrate 25000000           # TV stream at 50 fps, higher cap
+localdesk --hls-port 0                                      # no TV stream
 localdesk --bitrate 8000000 --size native                   # no downscale (2560x1440 here)
 localdesk --source fake                                     # undecodable fake frames (transport only)
 localdesk --source file --file other.h264                   # Annex B with AUDs; every IDR needs its SPS/PPS
@@ -120,6 +151,10 @@ Encoding (`crates/gpu/csrc/enc.c`): NVENC (loaded with `dlopen`) registers each 
 tuning, CBR with a one-frame VBV at a nominal 60 fps, no B-frames, AUD before each frame,
 SPS/PPS before each IDR. `gpu_enc_frame` is synchronous (Linux NVENC has no async mode).
 
+```sh
+cargo run -p capture --example audio -- [--seconds 5]   # audio capture: samples/s and peak level
+```
+
 ## Tools
 
 ```sh
@@ -127,6 +162,8 @@ cargo test                                            # protocol tests
 cd web && npm test                                    # jitter buffer tests
 cargo run -p transport --example probe -- [url] [secs]   # command-line client, checks frames, requests one keyframe
 cargo run -p h264 --bin split -- test-data/test.h264
+cargo run -p hls --example mux -- test-data/test.h264 /tmp/hls [fps] [secs]   # HLS path offline (H.264 file + tone)
+ffmpeg -v error -i /tmp/hls/stream.m3u8 -f null -                             # ...then decode it: no output = clean
 ```
 
 ## License

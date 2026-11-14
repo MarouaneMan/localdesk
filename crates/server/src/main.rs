@@ -1,5 +1,6 @@
 mod clock;
 mod fake_source;
+mod hls;
 mod power;
 mod file_source;
 mod screen_source;
@@ -55,6 +56,22 @@ struct Args {
     /// `--source screen`: don't ask GNOME for pointer control; clients can't click.
     #[arg(long)]
     view_only: bool,
+    /// TCP port for the TV stream (HLS over plain HTTP, with audio); 0 to turn it off.
+    /// Needs `--source screen`.
+    #[arg(long, default_value_t = 8080)]
+    hls_port: u16,
+    /// TV stream frame rate (50 suits 50 fps broadcasts).
+    #[arg(long, default_value_t = 60)]
+    hls_fps: u32,
+    /// TV stream quality target: NVENC constant quality, 1-51, lower is better.
+    #[arg(long, default_value_t = 23)]
+    hls_cq: u32,
+    /// TV stream bitrate cap in bit/s.
+    #[arg(long, default_value_t = 20_000_000)]
+    hls_max_bitrate: u32,
+    /// TV stream AAC bitrate in bit/s.
+    #[arg(long, default_value_t = 160_000)]
+    hls_audio_bitrate: u32,
     /// Testing: write every --chaos-every'th frame this many ms late.
     #[arg(long, default_value_t = 0)]
     chaos_delay_ms: u64,
@@ -72,6 +89,10 @@ fn config_dir() -> PathBuf {
         .join("localdesk")
 }
 
+fn hls_encoder(args: &Args) -> gpu::EncoderConfig {
+    gpu::EncoderConfig::Quality { cq: args.hls_cq, max_bitrate: args.hls_max_bitrate, fps: args.hls_fps }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -83,6 +104,12 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     if args.fps == 0 {
         anyhow::bail!("--fps must be at least 1");
+    }
+    if !(1..=240).contains(&args.hls_fps) {
+        anyhow::bail!("--hls-fps must be 1 to 240");
+    }
+    if !(1..=51).contains(&args.hls_cq) {
+        anyhow::bail!("--hls-cq must be 1 to 51");
     }
     for path in [&args.cert, &args.key] {
         if !path.exists() {
@@ -102,7 +129,12 @@ async fn main() -> anyhow::Result<()> {
             })
             .await?;
             // Fail now, not on the first client, if NVENC can't open.
-            if let Err(e) = gpu::Encoder::check(capture.gpu(), args.bitrate) {
+            let check = gpu::Encoder::check(capture.gpu(), gpu::EncoderConfig::LowLatency { bitrate: args.bitrate })
+                .and_then(|()| match args.hls_port {
+                    0 => Ok(()),
+                    _ => gpu::Encoder::check(capture.gpu(), hls_encoder(&args)),
+                });
+            if let Err(e) = check {
                 capture.stop().await?;
                 return Err(e);
             }
@@ -126,6 +158,29 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(page.run());
         info!("open https://{}:{}", web::local_name(), args.web_port);
     }
+
+    let tv = match (&capture, args.hls_port) {
+        (_, 0) => None,
+        (None, _) => {
+            info!("TV stream off: it needs --source screen");
+            None
+        }
+        (Some(capture), port) => {
+            let tv = hls::Hls::new(
+                capture.gpu().clone(),
+                hls::Config {
+                    port,
+                    fps: args.hls_fps,
+                    cq: args.hls_cq,
+                    max_bitrate: args.hls_max_bitrate,
+                    audio_bitrate: args.hls_audio_bitrate,
+                },
+            );
+            tokio::spawn(tv.clone().bind().await?);
+            info!("TV: {} (starts when a player opens it)", tv.url());
+            Some(tv)
+        }
+    };
 
     let mut sessions = JoinSet::new();
     let ctrl_c = tokio::signal::ctrl_c();
@@ -163,8 +218,11 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Stop the capture first (removes GNOME's sharing indicator), then end the sessions,
-    // which closes their encoders.
+    // Stop the TV stream and the capture first (removes GNOME's sharing indicator), then end
+    // the sessions, which closes their encoders.
+    if let Some(tv) = &tv {
+        tv.shutdown().await;
+    }
     if let Some(capture) = capture {
         capture.stop().await?;
         info!("screen capture stopped");

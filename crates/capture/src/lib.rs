@@ -5,6 +5,7 @@
 //! on a `watch` channel. A slow consumer just skips frames. GNOME sends frames only when the
 //! screen changes (cursor motion counts), so an idle screen gives ~0 fps.
 
+pub mod audio;
 pub mod params;
 pub mod portal;
 mod stream;

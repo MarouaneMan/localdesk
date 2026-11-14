@@ -14,6 +14,7 @@ transport = { path = "crates/transport" }
 h264 = { path = "crates/h264" }
 gpu = { path = "crates/gpu" }
 capture = { path = "crates/capture" }
+hls = { path = "crates/hls" }
 
 anyhow = "1.0.104"
 bytes = "1"
@@ -27,6 +28,8 @@ pipewire = { version = "0.10.1", features = ["v0_3_33"] }
 libspa = { version = "0.10.1", features = ["v0_3_75"] }
 cc = "1.10.0"
 png = "0.18.1"
+# AAC for the HLS stream; builds the bundled Fraunhofer FDK source (no system library).
+fdk-aac = "0.8.0"
 # Already used by ashpd; the server calls logind (suspend) with it.
 zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 # WebSocket fallback (iOS WebKit), TLS on the same cert; ring like wtransport.

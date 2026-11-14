@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use bytes::Bytes;
 use capture::{FrameInfo, Gpu};
-use gpu::Encoder;
+use gpu::{Encoder, EncoderConfig};
 use tokio::sync::watch;
 
 use crate::source::Source;
@@ -25,7 +25,7 @@ pub struct ScreenSource {
 
 impl ScreenSource {
     pub fn new(gpu: Gpu, frames: watch::Receiver<Option<FrameInfo>>, bitrate: u32) -> Self {
-        let encoder = Encoder::new(&gpu, bitrate, IDR_INTERVAL);
+        let encoder = Encoder::new(&gpu, EncoderConfig::LowLatency { bitrate }, IDR_INTERVAL);
         ScreenSource { gpu, frames, encoder, idr_now: true }
     }
 }

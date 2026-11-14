@@ -102,7 +102,7 @@ unsafe extern "C" {
         g: *mut Ctx,
         width: u32,
         height: u32,
-        bitrate: u32,
+        params: *const EncParams,
         err: *mut c_char,
         errlen: usize,
     ) -> *mut EncCtx;
@@ -121,6 +121,14 @@ unsafe extern "C" {
 #[repr(C)]
 struct EncCtx {
     _private: [u8; 0],
+}
+
+#[repr(C)]
+struct EncParams {
+    bitrate: u32,
+    max_bitrate: u32,
+    cq: u32,
+    fps: u32,
 }
 
 #[repr(C)]
@@ -335,14 +343,35 @@ pub struct Packet {
     pub encode_ms: f64,
 }
 
-/// H.264 encoder (NVENC) for the frames of a [`Gpu`]: High profile, CBR, no B-frames, IDR on
-/// request and every `idr_interval`. Opened on the first frame, at its size, and opened again
-/// if the frame size changes. Use it from one thread at a time.
+/// How an [`Encoder`] spends bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderConfig {
+    /// Interactive streaming: P4 + ultra-low-latency tuning, CBR at `bitrate` bit/s with a
+    /// one-frame VBV at a nominal 60 fps.
+    LowLatency { bitrate: u32 },
+    /// Watching (HLS): P5 + high-quality tuning, VBR aiming at constant quality `cq` (1..=51,
+    /// lower is better), never above `max_bitrate` bit/s, rate control planned for `fps`.
+    Quality { cq: u32, max_bitrate: u32, fps: u32 },
+}
+
+impl EncoderConfig {
+    fn params(self) -> EncParams {
+        match self {
+            EncoderConfig::LowLatency { bitrate } => EncParams { bitrate, max_bitrate: 0, cq: 0, fps: 60 },
+            EncoderConfig::Quality { cq, max_bitrate, fps } => EncParams { bitrate: 0, max_bitrate, cq, fps },
+        }
+    }
+}
+
+/// H.264 encoder (NVENC) for the frames of a [`Gpu`]: High profile, no B-frames, IDR on
+/// request and every `idr_interval`; rate control from [`EncoderConfig`]. Opened on the first
+/// frame, at its size, and opened again if the frame size changes. Use it from one thread at a
+/// time.
 pub struct Encoder {
     gpu: Gpu,
     enc: *mut EncCtx, // null until the first frame
     size: (u32, u32),
-    bitrate: u32,
+    config: EncoderConfig,
     idr_interval: Duration,
     last_idr: Option<Instant>,
     reregistrations: u64,
@@ -352,14 +381,14 @@ pub struct Encoder {
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    /// `bitrate` in bit/s. NVENC is opened by the first [`Encoder::encode`]; [`Encoder::check`]
-    /// opens a test session right away to catch a missing driver or library early.
-    pub fn new(gpu: &Gpu, bitrate: u32, idr_interval: Duration) -> Self {
+    /// NVENC is opened by the first [`Encoder::encode`]; [`Encoder::check`] opens a test
+    /// session right away to catch a missing driver or library early.
+    pub fn new(gpu: &Gpu, config: EncoderConfig, idr_interval: Duration) -> Self {
         Self {
             gpu: gpu.clone(),
             enc: std::ptr::null_mut(),
             size: (0, 0),
-            bitrate,
+            config,
             idr_interval,
             last_idr: None,
             reregistrations: 0,
@@ -367,16 +396,16 @@ impl Encoder {
     }
 
     /// Opens and closes a small NVENC session with these settings.
-    pub fn check(gpu: &Gpu, bitrate: u32) -> Result<()> {
-        let mut e = Self::new(gpu, bitrate, Duration::MAX);
+    pub fn check(gpu: &Gpu, config: EncoderConfig) -> Result<()> {
+        let mut e = Self::new(gpu, config, Duration::MAX);
         e.reopen((256, 256))
     }
 
     fn reopen(&mut self, size: (u32, u32)) -> Result<()> {
         self.close();
         let mut err = ErrBuf::new();
-        let enc =
-            unsafe { gpu_enc_open(self.gpu.inner.0, size.0, size.1, self.bitrate, err.ptr(), 256) };
+        let params = self.config.params();
+        let enc = unsafe { gpu_enc_open(self.gpu.inner.0, size.0, size.1, &params, err.ptr(), 256) };
         if enc.is_null() {
             bail!("gpu_enc_open: {}", err.message());
         }

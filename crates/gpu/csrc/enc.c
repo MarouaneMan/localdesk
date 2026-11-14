@@ -75,12 +75,21 @@ static void unregister_slot(gpu_enc *e, enc_slot *s) {
     s->array = NULL;
 }
 
-gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitrate, char *err,
-                      size_t errlen) {
+gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, const gpu_enc_params *p,
+                      char *err, size_t errlen) {
     if (!width || !height) {
         eseterr(err, errlen, "bad encoder size %ux%u", width, height);
         return NULL;
     }
+    if (!p->fps || p->cq > 51 || (p->cq ? !p->max_bitrate : !p->bitrate)) {
+        eseterr(err, errlen, "bad encoder params (bitrate %u, max %u, cq %u, fps %u)", p->bitrate,
+                p->max_bitrate, p->cq, p->fps);
+        return NULL;
+    }
+    const int quality = p->cq > 0;
+    const GUID preset_guid = quality ? NV_ENC_PRESET_P5_GUID : NV_ENC_PRESET_P4_GUID;
+    const NV_ENC_TUNING_INFO tuning =
+        quality ? NV_ENC_TUNING_INFO_HIGH_QUALITY : NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     gpu_enc *e = calloc(1, sizeof *e);
     if (!e) return NULL;
     e->g = g;
@@ -127,9 +136,8 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitr
     NV_ENC_PRESET_CONFIG preset = {0};
     preset.version = NV_ENC_PRESET_CONFIG_VER;
     preset.presetCfg.version = NV_ENC_CONFIG_VER;
-    NV_TRY(e->api.nvEncGetEncodePresetConfigEx(e->session, NV_ENC_CODEC_H264_GUID,
-                                               NV_ENC_PRESET_P4_GUID,
-                                               NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &preset),
+    NV_TRY(e->api.nvEncGetEncodePresetConfigEx(e->session, NV_ENC_CODEC_H264_GUID, preset_guid,
+                                               tuning, &preset),
            "nvEncGetEncodePresetConfigEx");
 
     NV_ENC_CONFIG cfg = preset.presetCfg;
@@ -138,11 +146,25 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitr
     cfg.gopLength = NVENC_INFINITE_GOPLENGTH; // IDRs only on request (the caller adds a period)
     cfg.frameIntervalP = 1;                   // no B-frames
     NV_ENC_RC_PARAMS *rc = &cfg.rcParams;
-    rc->rateControlMode = NV_ENC_PARAMS_RC_CBR;
-    rc->averageBitRate = bitrate;
-    rc->maxBitRate = bitrate;
-    rc->vbvBufferSize = bitrate / 60; // one frame at 60 fps
-    rc->vbvInitialDelay = rc->vbvBufferSize;
+    rc->enableLookahead = 0; // synchronous API: every frame must come out right away
+    if (quality) {
+        // Constant quality, capped: easy frames take what they need, hard ones (camera pans)
+        // get up to max_bitrate. averageBitRate 0 lets targetQuality drive.
+        rc->rateControlMode = NV_ENC_PARAMS_RC_VBR;
+        rc->averageBitRate = 0;
+        rc->maxBitRate = p->max_bitrate;
+        rc->vbvBufferSize = p->max_bitrate * 2; // two seconds at the cap; HLS players buffer more
+        rc->vbvInitialDelay = rc->vbvBufferSize;
+        rc->targetQuality = (uint8_t)p->cq;
+        rc->targetQualityLSB = 0;
+        rc->enableAQ = 1; // spatial AQ: more bits for flat areas (grass, sky) that show blocking
+    } else {
+        rc->rateControlMode = NV_ENC_PARAMS_RC_CBR;
+        rc->averageBitRate = p->bitrate;
+        rc->maxBitRate = p->bitrate;
+        rc->vbvBufferSize = p->bitrate / p->fps; // one frame
+        rc->vbvInitialDelay = rc->vbvBufferSize;
+    }
     NV_ENC_CONFIG_H264 *h = &cfg.encodeCodecConfig.h264Config;
     h->level = NV_ENC_LEVEL_AUTOSELECT;
     h->idrPeriod = NVENC_INFINITE_GOPLENGTH;
@@ -162,12 +184,12 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitr
     NV_ENC_INITIALIZE_PARAMS init = {0};
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
     init.encodeGUID = NV_ENC_CODEC_H264_GUID;
-    init.presetGUID = NV_ENC_PRESET_P4_GUID;
-    init.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+    init.presetGUID = preset_guid;
+    init.tuningInfo = tuning;
     init.encodeWidth = init.darWidth = init.maxEncodeWidth = e->width;
     init.encodeHeight = init.darHeight = init.maxEncodeHeight = e->height;
-    // Nominal rate for rate control; frames actually come when GNOME sends them.
-    init.frameRateNum = 60;
+    // Nominal rate for rate control (low latency: frames actually come when GNOME sends them).
+    init.frameRateNum = p->fps;
     init.frameRateDen = 1;
     init.enablePTD = 1;
     init.encodeConfig = &cfg;
@@ -181,8 +203,9 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitr
 
     cuCtxPopCurrent(NULL);
     if (gpu_verbose(g))
-        fprintf(stderr, "enc: NVENC H.264 %ux%u, CBR %u bit/s, driver API %u.%u\n", e->width,
-                e->height, bitrate, drv >> 4, drv & 0xf);
+        fprintf(stderr, "enc: NVENC H.264 %ux%u, %s %u bit/s (cq %u), %u fps, driver API %u.%u\n",
+                e->width, e->height, quality ? "VBR max" : "CBR",
+                quality ? p->max_bitrate : p->bitrate, p->cq, p->fps, drv >> 4, drv & 0xf);
     return e;
 
 fail:

@@ -90,9 +90,21 @@ typedef struct {
     double encode_ms; // map + encode + bitstream lock
 } gpu_packet;
 
-// Opens an encoder for width x height frames of g. bitrate in bit/s (CBR).
-gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, uint32_t bitrate, char *err,
-                      size_t errlen);
+// Rate control. cq = 0: low latency (P4, ultra-low-latency tuning, CBR at `bitrate` with a
+// one-frame VBV), for interactive streaming. cq = 1..51: quality (P5, high-quality tuning, VBR
+// aiming at constant quality cq, capped at `max_bitrate` with a VBV of two seconds of it), for
+// HLS. Both: no B-frames, no lookahead (one frame in, one frame out). fps is the nominal rate
+// rate control plans with.
+typedef struct {
+    uint32_t bitrate;     // bit/s, cq = 0
+    uint32_t max_bitrate; // bit/s, cq > 0
+    uint32_t cq;
+    uint32_t fps;
+} gpu_enc_params;
+
+// Opens an encoder for width x height frames of g.
+gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, const gpu_enc_params *p,
+                      char *err, size_t errlen);
 
 // Encodes the slot, which the caller holds with gpu_lock_latest; its size must be the
 // encoder's. Synchronous: when this returns NVENC no longer reads the slot. force_idr=1 makes

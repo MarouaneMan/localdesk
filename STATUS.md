@@ -19,6 +19,7 @@ events.
 | 4. Downscale + NVENC + `--source screen` | done |
 | 5. WebSocket for WebKit (iOS) | done (WebKit's WebTransport freezes after ~16 MiB) |
 | 6. Input: trackpad pointer, clicks, pinch zoom; suspend button | done |
+| 7. TV stream: HLS with audio over HTTP :8080, on demand (replaces OBS) | works live (checked with curl/ffprobe); not yet tried on the TV |
 
 Run: `localdesk` (installed with `cargo install --path crates/server`; `--size native`, `--bitrate`, `--view-only`;
 see README); the server serves the page on :8443 itself.
@@ -91,6 +92,33 @@ delays everything behind it. Alternatives considered if that becomes a problem:
   rates the stream stays under `--bitrate`; busy frames may look worse than the bitrate allows.
 - iOS: the wake lock is refused by Safari (and only sometimes granted by Brave); the looping
   video keeps the screen on.
+
+## TV stream (HLS), 2026-11-14
+
+Replaces OBS (custom FFmpeg output: `hls`, nvenc 6 Mbit/s CBR, 1080p60) + `python3 -m
+http.server 8080`. Pipeline: shared capture slot → second NVENC session (quality mode) on a
+fixed fps clock; PipeWire sink monitor → `hls::audio::AudioTrack` (gap fill / drift drop) →
+FDK AAC; `hls::segment::Segmenter` cuts MPEG-TS at the IDR that starts each 2 s window;
+`Playlist` keeps 7 segments, lists 3; served by `crates/server/src/hls.rs` (plain HTTP).
+
+Checked so far:
+- Offline (`cargo run -p hls --example mux`, test.h264 + tone): ffmpeg decodes the playlist with
+  no errors; audio packets exactly 21.33 ms apart, video 16.67 ms, segments 2.000 s; ffprobe
+  sees H.264 High + AAC LC 48 kHz stereo 159 kbit/s.
+- NVENC accepts the quality config (P5 + high-quality tuning, VBR, CQ 23, cap 20 Mbit/s, no
+  lookahead) at 60 and 50 fps (driver API 13.0).
+- Audio capture: steady 48 kHz in 1024-sample chunks, also while nothing plays (the sink keeps
+  running while we're linked to its monitor).
+
+- Live (installed binary): a cold `GET /stream.m3u8` answers in 4.0 s with 2 segments;
+  segments are 1080p60 H.264 + AAC, 2.000 s each; the picture follows the screen (the top-bar
+  clock changes within every segment), audio present; a still desktop ≈ 0.7 Mbit/s.
+
+Not checked yet:
+- Encode time per frame in quality mode next to an iPhone session, real bitrate on
+  football, A/V sync by eye (the logs print fps, Mbit/s, encode ms, silence added).
+- The TV app with `tv.m3u` using `<hostname>.local`; many TVs can't resolve mDNS. If not, use
+  the IP in the TV app or make tv.m3u use the request's Host header.
 
 ## Open items
 
