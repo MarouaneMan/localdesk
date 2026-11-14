@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
-// Dev server on https://<lan-ip>:8443 using the same cert as the Rust server,
+// Dev server on https://<hostname>.local:8443 using the same cert as the Rust server,
 // so the iPhone (with our CA installed) trusts both. Saving a file reloads the page.
 export default defineConfig({
   server: {

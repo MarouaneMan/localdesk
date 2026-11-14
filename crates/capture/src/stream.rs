@@ -88,7 +88,7 @@ pub fn run(setup: Setup) -> Result<()> {
 
     let stream = pw::stream::StreamBox::new(
         &core,
-        "screenshare-capture",
+        "localdesk-capture",
         pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Capture",

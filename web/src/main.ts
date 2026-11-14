@@ -17,7 +17,7 @@ const panel = $("panel");
 const renderer = new Renderer($("video") as HTMLCanvasElement);
 
 // Stats panel toggle, remembered per browser; hidden by default.
-const PANEL_KEY = "screenshare.panelHidden";
+const PANEL_KEY = "localdesk.panelHidden";
 try {
   panel.classList.toggle("hidden", localStorage.getItem(PANEL_KEY) !== "0");
 } catch {

@@ -1,4 +1,4 @@
-# screenshare
+# LocalDesk
 
 Rust streaming server + browser client over WebTransport.
 
@@ -10,7 +10,7 @@ crates/h264        Annex B splitter
 crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA
 crates/gpu         C library (EGL, GL, CUDA driver API, NVENC) behind a small Rust wrapper
 web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
-certs/             local CA + server cert for 192.168.1.11 (scripts/make-cert.sh <ip>)
+certs/             local CA + server cert for <hostname>.local (scripts/make-cert.sh), gitignored
 ```
 
 ## Install
@@ -33,10 +33,10 @@ sudo apt install cuda-toolkit-13-4     # build.rs looks in /usr/local/cuda, or $
 
 ```sh
 cargo run -p server                 # WebTransport on udp/4433, loops test-data/test.h264 (run from repo root)
-cd web && npm install && npm run dev   # page on https://192.168.1.11:8443
+cd web && npm install && npm run dev   # page on https://<hostname>.local:8443
 ```
 
-Open `https://192.168.1.11:8443` on a device that trusts `certs/ca.crt`.
+Open `https://<hostname>.local:8443` on a device that trusts `certs/ca.crt`.
 The page reloads by itself when a file in `web/` changes, and reconnects when the server restarts.
 The `stats` button toggles the stats panel.
 
@@ -62,7 +62,7 @@ Input (web/src/trackpad.ts), like a laptop trackpad: one finger moves the deskto
 pointer. Pinch zooms the picture on the phone only (1–6×), two fingers pan, and while zoomed
 the view follows the pointer. The stats button shows the stats panel (hidden by default). The screen source asks GNOME for screen + pointer control in one RemoteDesktop portal
 session (one dialog the first time; its restore token is
-`~/.local/state/screenshare/restore_token_remote`). `--view-only` uses a plain ScreenCast
+`~/.local/state/localdesk/restore_token_remote`). `--view-only` uses a plain ScreenCast
 session instead (token `restore_token`).
 
 Transports: the page uses WebSocket (wss, TCP 4433) on WebKit (every iOS browser, Safari on
@@ -84,7 +84,7 @@ cargo run -p capture --example grab -- [--seconds 5] [--png shot.png] [--verbose
 ```
 
 The first run shows GNOME's screen-share dialog. The restore token is saved in
-`~/.local/state/screenshare/restore_token`, so later runs start without it (delete the file to
+`~/.local/state/localdesk/restore_token`, so later runs start without it (delete the file to
 pick again). `grab` prints the negotiated format and DMA-BUF modifier, then fps and frame
 intervals per second. GNOME only sends a frame when the screen changes, so move the mouse.
 `--png` copies one frame to the CPU (debug only). `--size` as for the server.

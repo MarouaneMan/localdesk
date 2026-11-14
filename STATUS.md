@@ -64,7 +64,7 @@ delays everything behind it. Alternatives considered if that becomes a problem:
   slot `CUarray` as `ABGR`. High profile, P4 + ultra-low-latency, CBR (one-frame VBV at
   nominal 60 fps), no B-frames, IDR on request + every 10 s, SPS/PPS before each IDR, AUDs.
 - `crates/capture/src/portal.rs`: one RemoteDesktop session carries the screen cast and the
-  pointer (token `~/.local/state/screenshare/restore_token_remote`); `--view-only` uses a
+  pointer (token `~/.local/state/localdesk/restore_token_remote`); `--view-only` uses a
   ScreenCast session (`restore_token`). `Input`: one worker task applies moves/clicks in
   order, keeping only the newest of queued moves.
 - `crates/server/src/screen_source.rs`: one capture, one encoder per session, frame sent when

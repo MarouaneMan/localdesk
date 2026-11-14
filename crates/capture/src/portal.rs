@@ -232,14 +232,14 @@ fn save_new_token(path: &PathBuf, token: Option<&str>) {
     }
 }
 
-/// `$XDG_STATE_HOME/screenshare/<name>` (default `~/.local/state`).
+/// `$XDG_STATE_HOME/localdesk/<name>` (default `~/.local/state`).
 fn token_path(name: &str) -> Result<PathBuf> {
     let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(std::env::var_os("HOME").ok_or_else(|| anyhow!("HOME not set"))?)
             .join(".local/state"),
     };
-    Ok(base.join("screenshare").join(name))
+    Ok(base.join("localdesk").join(name))
 }
 
 fn save_token(path: &PathBuf, token: &str) -> std::io::Result<()> {

@@ -133,7 +133,7 @@ async fn main() -> Result<()> {
         let core = context.connect_fd_rc(fd, None)?;
         let stream = pw::stream::StreamBox::new(
             &core,
-            "screenshare-pw-timing",
+            "localdesk-pw-timing",
             pw::properties::properties! {
                 *pw::keys::MEDIA_TYPE => "Video",
                 *pw::keys::MEDIA_CATEGORY => "Capture",

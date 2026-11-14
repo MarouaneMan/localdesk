@@ -24,7 +24,7 @@ enum SourceKind {
 }
 
 #[derive(Parser, Clone)]
-#[command(about = "Screenshare streaming server")]
+#[command(about = "LocalDesk streaming server")]
 struct Args {
     /// UDP port for WebTransport.
     #[arg(long, default_value_t = 4433)]
