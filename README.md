@@ -119,3 +119,7 @@ cd web && npm test                                    # jitter buffer tests
 cargo run -p transport --example probe -- [url] [secs]   # command-line client, checks frames, requests one keyframe
 cargo run -p h264 --bin split -- test-data/test.h264
 ```
+
+## License
+
+MIT, see [LICENSE](LICENSE).
