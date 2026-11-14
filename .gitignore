@@ -3,3 +3,4 @@ node_modules/
 web/dist/
 *.h264
 certs/
+dist/

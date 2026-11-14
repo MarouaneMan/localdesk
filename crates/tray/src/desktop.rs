@@ -36,6 +36,13 @@ fn entry() -> String {
 /// Writes (or refreshes, if the binary moved) the app-grid entry, so the tray can be found in
 /// Activities.
 pub fn install_app_entry() -> std::io::Result<()> {
+    // Installed from the .deb: the package provides the entry already.
+    if std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/")) {
+        if autostart_enabled() {
+            std::fs::write(autostart_path(), entry())?;
+        }
+        return Ok(());
+    }
     let dir = data_home().join("applications");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{APP_ID}.desktop"));

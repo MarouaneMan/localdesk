@@ -16,7 +16,22 @@ web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder
 scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/localdesk
 ```
 
-## Install
+## Install from a release (Ubuntu 24.04 or newer)
+
+Needs GNOME on Wayland and an NVIDIA GPU with the proprietary driver (CUDA + NVENC come
+with it). Download `localdesk_<version>_amd64.deb` from the
+[releases](https://github.com/MarouaneMan/localdesk/releases), then:
+
+```sh
+sudo apt install ./localdesk_*_amd64.deb
+/usr/share/localdesk/make-cert.sh   # once: CA + cert for <hostname>.local in ~/.config/localdesk
+localdesk-tray                       # or LocalDesk in Activities
+```
+
+Then trust `~/.config/localdesk/ca.crt` on each phone (see Run below). Building a package:
+`scripts/make-deb.sh` writes `dist/localdesk_<version>_amd64.deb`.
+
+## Build from source
 
 ```sh
 # libffmpeg-nvenc-dev: nvEncodeAPI.h (libnvidia-encode.so.1 itself comes with the driver)

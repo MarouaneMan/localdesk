@@ -114,7 +114,10 @@ async fn main() -> anyhow::Result<()> {
     }
     for path in [&args.cert, &args.key] {
         if !path.exists() {
-            anyhow::bail!("{} not found: run scripts/make-cert.sh once (or pass --cert/--key)", path.display());
+            anyhow::bail!(
+                "{} not found: run make-cert.sh once (/usr/share/localdesk/make-cert.sh when installed from the .deb, scripts/make-cert.sh in the repo), or pass --cert/--key",
+                path.display()
+            );
         }
     }
     // First, so a second instance fails before the screen-share dialog.
