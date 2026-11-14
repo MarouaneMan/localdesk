@@ -170,11 +170,13 @@ impl Hls {
                 None => web::simple(w, "503 Service Unavailable", "Retry-After: 2\r\n").await,
             },
             "tv.m3u" => {
-                let list = format!(
-                    "#EXTM3U\n#EXTINF:-1,My PC\nhttp://{}:{}/stream.m3u8\n",
-                    web::local_name(),
-                    self.inner.cfg.port
+                // The name the TV reached us by (TVs often can't resolve .local, so it may be
+                // an IP or a router DNS name like nox.home); ours if it sent none.
+                let host = req.host.as_deref().filter(|h| valid_host(h)).map_or_else(
+                    || format!("{}:{}", web::local_name(), self.inner.cfg.port),
+                    str::to_owned,
                 );
+                let list = format!("#EXTM3U\n#EXTINF:-1,My PC\nhttp://{host}/stream.m3u8\n");
                 web::send(w, req, "audio/x-mpegurl", "no-cache", CORS, list.as_bytes()).await
             }
             _ => match hls::segment::parse_name(file).and_then(|seq| self.segment(seq)) {
@@ -265,6 +267,11 @@ impl Hls {
             }
         }
     }
+}
+
+/// A Host header we can put back into a URL: a name or IP (v6 in brackets) and maybe a port.
+fn valid_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 255 && h.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
 }
 
 async fn stop_pipeline(p: Pipeline) {
@@ -378,5 +385,18 @@ impl Stats {
         self.window_frames = 0;
         self.bytes = 0;
         self.encode_ms = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn host_header_check() {
+        for ok in ["nox.home:8080", "192.168.1.11:8080", "[fe80::1]:8080", "nox"] {
+            assert!(super::valid_host(ok), "{ok}");
+        }
+        for bad in ["", "a/b", "a b", "x\r\nEvil: 1", "évil"] {
+            assert!(!super::valid_host(bad), "{bad:?}");
+        }
     }
 }

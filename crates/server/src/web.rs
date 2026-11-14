@@ -88,6 +88,7 @@ pub struct Request {
     pub method: String,
     pub path: String,
     pub range: Option<String>,
+    pub host: Option<String>,
 }
 
 impl Request {
@@ -122,10 +123,12 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> anyhow:
             req.path = parts.next().context("request line without a path")?.to_owned();
         } else if text.is_empty() {
             return Ok(Some(req));
-        } else if let Some((name, value)) = text.split_once(':')
-            && name.eq_ignore_ascii_case("range")
-        {
-            req.range = Some(value.trim().to_owned());
+        } else if let Some((name, value)) = text.split_once(':') {
+            if name.eq_ignore_ascii_case("range") {
+                req.range = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("host") {
+                req.host = Some(value.trim().to_owned());
+            }
         }
     }
 }
@@ -247,7 +250,10 @@ mod tests {
         let raw = b"GET /?x=1 HTTP/1.1\r\nHost: a\r\nRANGE: bytes=0-1\r\n\r\nGET /nope HTTP/1.1\r\n\r\n";
         let mut r = BufReader::new(&raw[..]);
         let req = read_request(&mut r).await.unwrap().unwrap();
-        assert_eq!(req, Request { method: "GET".into(), path: "/?x=1".into(), range: Some("bytes=0-1".into()) });
+        assert_eq!(
+            req,
+            Request { method: "GET".into(), path: "/?x=1".into(), range: Some("bytes=0-1".into()), host: Some("a".into()) }
+        );
 
         let mut out = Vec::new();
         respond(&mut out, &req).await.unwrap();
