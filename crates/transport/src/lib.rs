@@ -14,6 +14,7 @@
 //! The same port on TCP serves WebSocket over TLS (`ws.rs`), for iOS WebKit, whose
 //! WebTransport freezes after ~16 MiB. [`Session`] hides which one a client uses.
 
+pub mod tls;
 mod ws;
 
 use std::{

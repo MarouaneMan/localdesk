@@ -20,8 +20,8 @@ events.
 | 5. WebSocket for WebKit (iOS) | done (WebKit's WebTransport freezes after ~16 MiB) |
 | 6. Input: trackpad pointer, clicks, pinch zoom; suspend button | done |
 
-Run: `cargo run -p server -- --source screen` (`--size native`, `--bitrate`, `--view-only`;
-see README), page from `cd web && npm run dev`.
+Run: `localdesk` (installed with `cargo install --path crates/server`; `--size native`, `--bitrate`, `--view-only`;
+see README); the server serves the page on :8443 itself.
 
 ## Measured
 

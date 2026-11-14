@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The installed binary: `cargo install --path crates/server`.
+[[bin]]
+name = "localdesk"
+path = "src/main.rs"
+
 [dependencies]
 proto = { workspace = true }
 transport = { workspace = true }

@@ -1,15 +1,22 @@
 #!/bin/sh
-# LocalDesk: creates a local CA and a server cert for this machine's mDNS name (<hostname>.local).
-# Install certs/ca.crt on each client device (iPhone: send it over AirDrop, install the
+# LocalDesk: creates a local CA and a server cert for this machine's mDNS name (<hostname>.local)
+# in ~/.config/localdesk (or $XDG_CONFIG_HOME/localdesk), where the server looks for them.
+# Install ca.crt from there on each client device (iPhone: open it in Safari, install the
 # profile, then Settings > General > About > Certificate Trust Settings).
-# certs/ is gitignored: never commit ca.key, anyone holding it can impersonate any site
-# to devices that trust the CA.
+# Never share or commit ca.key: whoever holds it can make certs that devices trusting the CA
+# accept (only for the name below: the CA is name-constrained).
 # Usage: scripts/make-cert.sh [name] [extra-ip...]   (name defaults to $(hostname).local)
 set -e
 NAME=${1:-$(hostname).local}
 [ $# -gt 0 ] && shift
-cd "$(dirname "$0")/.." && mkdir -p certs && cd certs
+DIR=${XDG_CONFIG_HOME:-$HOME/.config}/localdesk
 umask 077
+mkdir -p "$DIR" && cd "$DIR"
+if [ -e ca.key ]; then
+  echo "$DIR already has a CA. Delete $DIR to start over (every device then has to" >&2
+  echo "trust the new ca.crt)." >&2
+  exit 1
+fi
 
 SAN="DNS:$NAME"
 for ip in "$@"; do SAN="$SAN,IP:$ip"; done
@@ -34,6 +41,8 @@ subjectAltName=$SAN
 EXT
 openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
   -out server.crt -days 825 -sha256 -extfile server.ext
+rm -f server.csr server.ext ca.srl
 
 openssl verify -CAfile ca.crt server.crt
 openssl x509 -in server.crt -noout -ext subjectAltName
+echo "Written to $DIR. Install $DIR/ca.crt on your devices."

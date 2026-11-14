@@ -5,12 +5,12 @@ Rust streaming server + browser client over WebTransport.
 ```
 crates/proto       wire format (frame header, control messages), shared with web/src/protocol.ts
 crates/transport   WebTransport (udp) + WebSocket (tcp) server on one port: frames out, control messages in
-crates/server      the binary: CLI, frame sources (live screen, H.264 file loop or fake frames), send loop
+crates/server      the `localdesk` binary: CLI, frame sources (live screen, H.264 file loop or fake frames), send loop
 crates/h264        Annex B splitter
 crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA
 crates/gpu         C library (EGL, GL, CUDA driver API, NVENC) behind a small Rust wrapper
 web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
-certs/             local CA + server cert for <hostname>.local (scripts/make-cert.sh), gitignored
+scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/localdesk
 ```
 
 ## Install
@@ -32,23 +32,32 @@ sudo apt install cuda-toolkit-13-4     # build.rs looks in /usr/local/cuda, or $
 ## Run
 
 ```sh
-cargo run -p server                 # WebTransport on udp/4433, loops test-data/test.h264 (run from repo root)
-cd web && npm install && npm run dev   # page on https://<hostname>.local:8443
+scripts/make-cert.sh                       # once: CA + cert for <hostname>.local in ~/.config/localdesk
+cargo install --path crates/server --locked   # installs `localdesk` in ~/.cargo/bin
+localdesk                                  # streams the screen
 ```
 
-Open `https://<hostname>.local:8443` on a device that trusts `certs/ca.crt`.
-The page reloads by itself when a file in `web/` changes, and reconnects when the server restarts.
-The `stats` button toggles the stats panel.
+`localdesk` serves the page itself on `https://<hostname>.local:8443` (and prints the URL);
+the stream goes over udp/tcp 4433. Open it on a device that trusts
+`~/.config/localdesk/ca.crt`. The page reconnects when the server restarts. The `stats`
+button toggles the stats panel. Rerun the `cargo install` line to update the binary.
+
+The page is built into the binary: building runs `npm ci` (first time) and `npm run build`
+in `web/` when something there changed, so it needs Node.js and npm.
+
+Working on it: `cargo run -p server -- [options]` runs the same binary from the repo.
+`cd web && npm run dev` serves the client on `https://<hostname>.local:8444` and reloads the
+page on every save; the server keeps running as usual (`--web-port 0` turns its own page off).
 
 Server options:
 
 ```sh
-cargo run -p server -- --source screen                      # live screen, H.264 1080p, CBR 16 Mbit/s, clicks
-cargo run -p server -- --source screen --view-only          # no pointer control
-cargo run -p server -- --source screen --bitrate 8000000 --size native   # no downscale (2560x1440 here)
-cargo run -p server -- --source fake                        # undecodable fake frames (transport only)
-cargo run -p server -- --file other.h264                    # Annex B with AUDs; every IDR needs its SPS/PPS
-cargo run -p server -- --chaos-delay-ms 30 --chaos-every 10 # write every 10th frame 30 ms late
+localdesk                                                   # live screen, H.264 1080p, CBR 16 Mbit/s, clicks
+localdesk --view-only                                       # no pointer control
+localdesk --bitrate 8000000 --size native                   # no downscale (2560x1440 here)
+localdesk --source fake                                     # undecodable fake frames (transport only)
+localdesk --source file --file other.h264                   # Annex B with AUDs; every IDR needs its SPS/PPS
+localdesk --source file --chaos-delay-ms 30 --chaos-every 10   # write every 10th frame 30 ms late
 ```
 
 `--fps` (default 60) paces the file and fake sources. The screen source sends a frame each

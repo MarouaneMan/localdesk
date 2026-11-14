@@ -9,15 +9,13 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Context;
 use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use proto::{ControlMsg, FrameHeader};
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio_rustls::TlsAcceptor;
@@ -38,19 +36,10 @@ pub(crate) struct Listener {
 impl Listener {
     /// Listens on TCP `port` (IPv4 and IPv6) with the given PEM certificate and key.
     pub(crate) async fn bind(port: u16, cert: &Path, key: &Path) -> anyhow::Result<Self> {
-        let certs = CertificateDer::pem_file_iter(cert)
-            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
-            .with_context(|| format!("loading {}", cert.display()))?;
-        let key = PrivateKeyDer::from_pem_file(key).with_context(|| format!("loading {}", key.display()))?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let mut config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(certs, key)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = crate::tls::acceptor(cert, key)?;
         let tcp = TcpListener::bind(("::", port)).await.with_context(|| format!("binding tcp/{port}"))?;
         info!("WebSocket listening on tcp/{port}");
-        Ok(Listener { tcp, tls: TlsAcceptor::from(Arc::new(config)) })
+        Ok(Listener { tcp, tls })
     }
 
     pub(crate) async fn accept(&self) -> std::io::Result<(TcpStream, SocketAddr, TlsAcceptor)> {

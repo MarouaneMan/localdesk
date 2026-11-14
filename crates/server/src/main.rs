@@ -4,6 +4,7 @@ mod power;
 mod file_source;
 mod screen_source;
 mod source;
+mod web;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
@@ -29,14 +30,18 @@ struct Args {
     /// UDP port for WebTransport.
     #[arg(long, default_value_t = 4433)]
     port: u16,
-    #[arg(long, default_value = "certs/server.crt")]
+    /// TCP port for the web page (HTTPS); 0 to not serve it (e.g. using `npm run dev`).
+    #[arg(long, default_value_t = 8443)]
+    web_port: u16,
+    /// Server certificate (PEM), made by scripts/make-cert.sh.
+    #[arg(long, default_value_os_t = config_dir().join("server.crt"))]
     cert: PathBuf,
-    #[arg(long, default_value = "certs/server.key")]
+    #[arg(long, default_value_os_t = config_dir().join("server.key"))]
     key: PathBuf,
     /// Frames per second for the file and fake sources (the screen sends at its own rate).
     #[arg(long, default_value_t = 60)]
     fps: u32,
-    #[arg(long, value_enum, default_value_t = SourceKind::File)]
+    #[arg(long, value_enum, default_value_t = SourceKind::Screen)]
     source: SourceKind,
     /// Annex B H.264 file for `--source file`.
     #[arg(long, default_value = "test-data/test.h264")]
@@ -57,17 +62,32 @@ struct Args {
     chaos_every: u32,
 }
 
+/// `$XDG_CONFIG_HOME/localdesk` (default `~/.config/localdesk`): certificates.
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_default()
+        .join("localdesk")
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,zbus=error".into()),
         )
         .init();
 
     let args = Args::parse();
     if args.fps == 0 {
         anyhow::bail!("--fps must be at least 1");
+    }
+    for path in [&args.cert, &args.key] {
+        if !path.exists() {
+            anyhow::bail!("{} not found: run scripts/make-cert.sh once (or pass --cert/--key)", path.display());
+        }
     }
     let clip = match args.source {
         SourceKind::File => Some(file_source::Clip::load(&args.file)?),
@@ -100,6 +120,12 @@ async fn main() -> anyhow::Result<()> {
         info!("chaos: every {}th frame written {} ms late", opts.chaos_every, args.chaos_delay_ms);
     }
     let server = transport::Server::bind(args.port, &args.cert, &args.key).await?;
+    if args.web_port != 0 {
+        let tls = transport::tls::acceptor(&args.cert, &args.key)?;
+        let page = web::WebServer::bind(args.web_port, tls).await?;
+        tokio::spawn(page.run());
+        info!("open https://{}:{}", web::local_name(), args.web_port);
+    }
 
     let mut sessions = JoinSet::new();
     let ctrl_c = tokio::signal::ctrl_c();
