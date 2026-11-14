@@ -1,8 +1,11 @@
-# Status (2026-10-25)
+# Status (2026-11-14)
 
 Live desktop → iPhone works: the GNOME desktop streams to the phone at 1080p over WebSocket,
 and the phone controls it like a trackpad (pointer, left/right click), can pinch-zoom the
 picture and suspend the PC. Confirmed on the iPhone: streaming, clicks, suspend.
+
+The TV gets the screen with sound as HLS (`http://nox.home:8080/tv.m3u`, watched on the TV),
+and `localdesk-tray` starts/stops it all from the top bar.
 
 ## Pipeline
 
@@ -19,7 +22,8 @@ events.
 | 4. Downscale + NVENC + `--source screen` | done |
 | 5. WebSocket for WebKit (iOS) | done (WebKit's WebTransport freezes after ~16 MiB) |
 | 6. Input: trackpad pointer, clicks, pinch zoom; suspend button | done |
-| 7. TV stream: HLS with audio over HTTP :8080, on demand (replaces OBS) | works live (checked with curl/ffprobe); not yet tried on the TV |
+| 7. TV stream: HLS with audio over HTTP :8080, on demand (replaces OBS) | works, watched on the TV |
+| 8. Top-bar tray (`localdesk-tray`): start/stop, colored icon + viewer badge, connections, GTK log window | works (checked live) |
 
 Run: `localdesk` (installed with `cargo install --path crates/server`; `--size native`, `--bitrate`, `--view-only`;
 see README); the server serves the page on :8443 itself.
@@ -105,7 +109,7 @@ Checked so far:
 - Offline (`cargo run -p hls --example mux`, test.h264 + tone): ffmpeg decodes the playlist with
   no errors; audio packets exactly 21.33 ms apart, video 16.67 ms, segments 2.000 s; ffprobe
   sees H.264 High + AAC LC 48 kHz stereo 159 kbit/s.
-- NVENC accepts the quality config (P5 + high-quality tuning, VBR, CQ 23, cap 20 Mbit/s, no
+- NVENC accepts the quality config (P5 + high-quality tuning, VBR, CQ 23, capped, no
   lookahead) at 60 and 50 fps (driver API 13.0).
 - Audio capture: steady 48 kHz in 1024-sample chunks, also while nothing plays (the sink keeps
   running while we're linked to its monitor).
@@ -114,11 +118,58 @@ Checked so far:
   segments are 1080p60 H.264 + AAC, 2.000 s each; the picture follows the screen (the top-bar
   clock changes within every segment), audio present; a still desktop ≈ 0.7 Mbit/s.
 
+- On the TV: plays with sound. The cap started at 20 Mbit/s with a 2 s VBV and the TV
+  buffered a lot (the PC is on Wi-Fi); now 10 Mbit/s with a 1 s VBV.
+- Names: the TV can't resolve `nox.local` (no mDNS). The Livebox's DNS tab gives the PC a
+  name (`nox` → 192.168.1.11, answered as `nox` and `nox.home`), so the TV uses
+  `http://nox.home:8080/tv.m3u`; `tv.m3u` lists the playlist under the Host the TV used, so
+  `nox.local` never reaches it. Keep a static DHCP lease for 192.168.1.11 (the name follows
+  the IP). Not DynDNS: that points at the public IP and would need port 8080 open to the
+  internet, with no password on the stream.
+
 Not checked yet:
-- Encode time per frame in quality mode next to an iPhone session, real bitrate on
-  football, A/V sync by eye (the logs print fps, Mbit/s, encode ms, silence added).
-- The TV app with `tv.m3u` using `<hostname>.local`; many TVs can't resolve mDNS. If not, use
-  the IP in the TV app or make tv.m3u use the request's Host header.
+- Encode time per frame in quality mode next to an iPhone session; whether 10 Mbit/s still
+  buffers on football; A/V sync by eye (the logs print fps, Mbit/s, encode ms, silence added).
+
+## Tray, 2026-11-14
+
+`crates/tray`: ksni (StatusNotifierItem, D-Bus) on a small tokio runtime + GTK4 on the main
+thread, sharing `hub::Hub`. The supervisor runs `localdesk` as a child (NO_COLOR, output to
+the log file + window), stops it with `stop` on the status socket (SIGINT if the socket isn't
+up yet, SIGKILL after 10 s). The server side is `crates/server/src/status.rs`.
+
+Checked live: tray registers with the AppIndicator host; `--start` launches the server
+(restore token, no dialog); a TV fetch shows as a viewer within a second (tooltip "Running, 1
+TV", orange icon with badge), dropped with the encoder 30 s after the last request; the
+window shows state, links, connections and the log. Quality-mode NVENC: 4.5 ms/frame at a
+steady 60 fps, no skipped slots.
+
+Fixed after the first run:
+- Stop timed out (SIGKILL after 10 s): the tray wrote `stop` and hung up, the server's first
+  snapshot write to it failed and the handler returned before reading the command. Commands
+  are now read on their own task; the tray stays connected until the server goes away. A
+  test covers write-and-hang-up.
+- Busy cursor for ~10 s after a click: GNOME's AppIndicator extension hands over an XDG
+  activation token on every click (double click and each menu item) and shows a busy cursor
+  until it's used. The window and the browser now get the token; items that open nothing
+  (Start, Stop, Copy, Quit) mark it used through `gtk_shell1.set_startup_id`
+  (`crates/tray/src/startup.rs`; GNOME-only, a no-op where the compositor lacks it).
+
+Not checked: a phone session in the tray (code path is the same snapshot), Start at login
+after a real login, the failure path (red icon) on a real crash.
+
+## Desktop Chromium and WebTransport
+
+Brave/Chrome on the PC (where the page picks WebTransport) fail with "certificate unknown":
+Chromium requires WebTransport certificates to come from a known (public) root, and ours is
+the local LocalDesk CA. Seen in a net log: the QUIC handshake is aborted without running the
+normal certificate check; `--ignore-certificate-errors-spki-list` does not help.
+`brave://flags/#webtransport-developer-mode` (switch `--webtransport-developer-mode`) lifts
+the rule: checked with headless Brave, WebTransport then connects. Without the flag:
+`?transport=ws`. WebKit (iPhone) accepts the local CA over QUIC. Options if other Chromium
+clients matter (Android): fall back to WebSocket in the page when WebTransport fails, or
+serve a short-lived (≤14 days, ECDSA) certificate on UDP 4433 and pass its hash as
+`serverCertificateHashes`.
 
 ## Open items
 

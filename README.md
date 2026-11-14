@@ -9,6 +9,7 @@ crates/server      the `localdesk` binary: CLI, frame sources (live screen, H.26
 crates/h264        Annex B splitter
 crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA;
                    audio: PipeWire capture of the default output's monitor
+crates/tray        `localdesk-tray`: top-bar icon (StatusNotifierItem) + GTK4 status/log window
 crates/hls         TV stream pieces: AAC (bundled FDK), audio timeline, MPEG-TS muxer, segments + playlist
 crates/gpu         C library (EGL, GL, CUDA driver API, NVENC) behind a small Rust wrapper
 web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
@@ -18,8 +19,10 @@ scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/
 ## Install
 
 ```sh
+# libffmpeg-nvenc-dev: nvEncodeAPI.h (libnvidia-encode.so.1 itself comes with the driver)
+# libgtk-4-dev: the tray's window (build only)
 sudo apt install libpipewire-0.3-dev libspa-0.2-dev clang libclang-dev pkg-config libegl-dev \
-    libffmpeg-nvenc-dev   # nvEncodeAPI.h; libnvidia-encode.so.1 itself comes with the driver
+    libffmpeg-nvenc-dev libgtk-4-dev
 ```
 
 Plus the CUDA toolkit for the headers (and nvcc, later). Only the toolkit, not the
@@ -51,15 +54,49 @@ Working on it: `cargo run -p server -- [options]` runs the same binary from the 
 `cd web && npm run dev` serves the client on `https://<hostname>.local:8444` and reloads the
 page on every save; the server keeps running as usual (`--web-port 0` turns its own page off).
 
+## Top bar (`localdesk-tray`)
+
+```sh
+cargo install --path crates/tray --locked   # next to localdesk in ~/.cargo/bin
+localdesk-tray                              # or LocalDesk in Activities; --start starts the server too
+```
+
+An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts and stops
+`localdesk` and shows what it's doing:
+
+- Color: grey stopped, yellow starting/stopping (a first start waits on the share dialog),
+  green running with nobody, blue a phone is connected, orange the TV is watching, red it
+  failed. A badge counts viewers (phones + TVs).
+- Menu: state, Start/Stop, who's connected (IP, WebSocket/WebTransport/TV, for how long),
+  Status and logs…, Open the page, Copy the TV link, Start at login, Quit (stops the server).
+- Window (double click or "Status and logs…"): the same, plus the live log (warnings orange,
+  errors red, the tray's own lines blue). Closing it only hides it.
+- The server's output goes to `~/.local/state/localdesk/localdesk.log` (previous runs kept as
+  `.log.1` … `.log.3`), so a crash's log survives it.
+- A `localdesk` started from a terminal shows up too and can be stopped from the tray; its
+  log stays in the terminal. Launching the tray again opens the running one's window.
+- First run adds `~/.local/share/applications/dev.localdesk.Tray.desktop` (Activities);
+  "Start at login" writes the same entry to `~/.config/autostart/`.
+
+The tray learns the state from the server's status socket, `$XDG_RUNTIME_DIR/localdesk.sock`
+(0600): one JSON line (`proto::status::Snapshot`) on connect and on every change; writing
+`stop` shuts the server down like Ctrl+C. A second `localdesk` refuses to start while one
+answers there.
+
 ## TV stream (HLS)
 
 The same `localdesk` also serves the screen **with sound** as HLS over plain HTTP, for TV and
 IPTV apps (replaces OBS's custom FFmpeg HLS output + `python3 -m http.server`):
 
 ```
-http://<hostname>.local:8080/tv.m3u        channel list with one entry ("My PC"), for IPTV apps
-http://<hostname>.local:8080/stream.m3u8   the live playlist itself, for players that take a URL
+http://<name>:8080/tv.m3u        channel list with one entry ("My PC"), for IPTV apps
+http://<name>:8080/stream.m3u8   the live playlist itself, for players that take a URL
 ```
+
+TVs usually can't resolve `<hostname>.local` (mDNS). Use the PC's IP, or a name from the
+router's DNS (a Livebox: DNS tab, "Dns Name" on the PC's row, answered as `<name>.home`; give
+the PC a static DHCP lease so the name keeps pointing at it). `tv.m3u` lists the playlist
+under whatever host the TV used to fetch it, so the name only has to work once.
 
 Nothing is written to disk: segments are kept in memory (the playlist lists the last 3 of 2 s).
 The stream runs only while someone watches: the first playlist or segment request starts it
@@ -69,7 +106,7 @@ request. Fetching `tv.m3u` alone doesn't start it. Delay is ~4–6 s, as with an
 - Video: its own NVENC session on the shared capture, H.264 High at `--hls-fps` (default 60)
   whether or not the screen changes (the last frame repeats), so segments keep coming. Rate
   control is quality-first: VBR aiming at constant quality `--hls-cq` (23), capped at
-  `--hls-max-bitrate` (20 Mbit/s) with a 2 s buffer, spatial AQ; an IDR starts every segment. A
+  `--hls-max-bitrate` (10 Mbit/s) with a 1 s buffer, spatial AQ; an IDR starts every segment. A
   still desktop takes ~1–3 Mbit/s, fast camera pans (football) go up to the cap.
 - Audio: what the PC plays (the default output's monitor, PipeWire resamples to 48 kHz
   stereo), AAC-LC at `--hls-audio-bitrate` (160 kbit/s). The sample count is the audio clock,
@@ -83,7 +120,7 @@ Server options:
 ```sh
 localdesk                                                   # live screen, H.264 1080p, CBR 16 Mbit/s, clicks
 localdesk --view-only                                       # no pointer control
-localdesk --hls-fps 50 --hls-max-bitrate 25000000           # TV stream at 50 fps, higher cap
+localdesk --hls-fps 50 --hls-max-bitrate 15000000           # TV stream at 50 fps, higher cap
 localdesk --hls-port 0                                      # no TV stream
 localdesk --bitrate 8000000 --size native                   # no downscale (2560x1440 here)
 localdesk --source fake                                     # undecodable fake frames (transport only)
@@ -108,7 +145,10 @@ session instead (token `restore_token`).
 Transports: the page uses WebSocket (wss, TCP 4433) on WebKit (every iOS browser, Safari on
 macOS) and WebTransport (UDP 4433) elsewhere; `?transport=ws` / `?transport=wt` forces one.
 WebKit's WebTransport never tops up QUIC's connection flow-control credit, so its sessions
-freeze after ~16 MiB (see STATUS.md). WebSocket: one binary message per frame (same header),
+freeze after ~16 MiB (see STATUS.md). Desktop Chrome/Brave refuse WebTransport certificates
+from a local CA ("certificate unknown" in the server log): enable
+`brave://flags/#webtransport-developer-mode` (or `chrome://flags/...`) on that machine, or
+use `?transport=ws`. WebSocket: one binary message per frame (same header),
 control messages back as binary messages; frames always arrive in order.
 
 How the client handles late frames (`web/src/jitter.ts`): frames are released in
