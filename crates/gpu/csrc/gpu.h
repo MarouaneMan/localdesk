@@ -92,7 +92,7 @@ typedef struct {
 
 // Rate control. cq = 0: low latency (P4, ultra-low-latency tuning, CBR at `bitrate` with a
 // one-frame VBV), for interactive streaming. cq = 1..51: quality (P5, high-quality tuning, VBR
-// aiming at constant quality cq, capped at `max_bitrate` with a VBV of two seconds of it), for
+// aiming at constant quality cq, capped at `max_bitrate` with a VBV of one second of it), for
 // HLS. Both: no B-frames, no lookahead (one frame in, one frame out). fps is the nominal rate
 // rate control plans with.
 typedef struct {

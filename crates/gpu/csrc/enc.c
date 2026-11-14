@@ -153,7 +153,9 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, const gpu_enc
         rc->rateControlMode = NV_ENC_PARAMS_RC_VBR;
         rc->averageBitRate = 0;
         rc->maxBitRate = p->max_bitrate;
-        rc->vbvBufferSize = p->max_bitrate * 2; // two seconds at the cap; HLS players buffer more
+        // One second at the cap: no segment bursts far above it (Wi-Fi to the TV stalls on
+        // bursts, not on the average).
+        rc->vbvBufferSize = p->max_bitrate;
         rc->vbvInitialDelay = rc->vbvBufferSize;
         rc->targetQuality = (uint8_t)p->cq;
         rc->targetQualityLSB = 0;

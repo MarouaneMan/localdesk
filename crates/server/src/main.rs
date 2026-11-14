@@ -68,7 +68,7 @@ struct Args {
     #[arg(long, default_value_t = 23)]
     hls_cq: u32,
     /// TV stream bitrate cap in bit/s.
-    #[arg(long, default_value_t = 20_000_000)]
+    #[arg(long, default_value_t = 10_000_000)]
     hls_max_bitrate: u32,
     /// TV stream AAC bitrate in bit/s.
     #[arg(long, default_value_t = 160_000)]
