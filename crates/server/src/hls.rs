@@ -33,6 +33,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
+use crate::status::Status;
 use crate::web;
 
 /// Segment length, in seconds; the encoder makes an IDR this often.
@@ -68,6 +69,7 @@ pub struct Hls {
 struct Inner {
     gpu: Gpu,
     cfg: Config,
+    status: Status,
     state: Mutex<State>,
     /// Bumped for every new segment.
     segments: watch::Sender<u64>,
@@ -86,10 +88,11 @@ struct Pipeline {
 }
 
 impl Hls {
-    pub fn new(gpu: Gpu, cfg: Config) -> Self {
+    pub fn new(gpu: Gpu, status: Status, cfg: Config) -> Self {
         let inner = Inner {
             gpu,
             cfg,
+            status,
             state: Mutex::new(State {
                 playlist: Playlist::new(LISTED, SEGMENT_SECS),
                 last_request: Instant::now(),
@@ -147,17 +150,20 @@ impl Hls {
             };
             let Some(req) = req else { return Ok(()) };
             debug!(remote = %addr, method = req.method, path = req.path, "tv request");
-            self.respond(&mut w, &req).await?;
+            self.respond(&mut w, &req, addr).await?;
         }
     }
 
-    async fn respond(&self, w: &mut tokio::net::tcp::OwnedWriteHalf, req: &web::Request) -> anyhow::Result<()> {
+    async fn respond(&self, w: &mut tokio::net::tcp::OwnedWriteHalf, req: &web::Request, addr: SocketAddr) -> anyhow::Result<()> {
         if req.method != "GET" && req.method != "HEAD" {
             return web::simple(w, "405 Method Not Allowed", "Allow: GET, HEAD\r\n").await;
         }
         // Web players on other origins may fetch these too.
         const CORS: &str = "Access-Control-Allow-Origin: *\r\n";
         let file = req.file().trim_start_matches('/');
+        if file == "stream.m3u8" || file.ends_with(".ts") {
+            self.inner.status.tv_request(addr.ip());
+        }
         match file {
             "stream.m3u8" => match self.playlist().await {
                 Some(m) => web::send(w, req, "application/vnd.apple.mpegurl", "no-cache", CORS, m.as_bytes()).await,
@@ -227,10 +233,12 @@ impl Hls {
         let flag = stop.clone();
         let thread = std::thread::Builder::new().name("hls".into()).spawn(move || {
             info!("tv: stream starting");
+            inner.status.set_tv_running(true);
             match run(&inner, &flag) {
                 Ok(()) => info!("tv: stream stopped"),
                 Err(e) => error!("tv: stream failed: {e:#}"),
             }
+            inner.status.set_tv_running(false);
         });
         match thread {
             Ok(thread) => st.pipeline = Some(Pipeline { stop, thread }),
@@ -242,6 +250,7 @@ impl Hls {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
+            self.inner.status.tv_prune(IDLE_STOP);
             let pipeline = {
                 let mut st = self.inner.state.lock().unwrap();
                 if st.pipeline.is_none() || st.last_request.elapsed() < IDLE_STOP {

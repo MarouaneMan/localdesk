@@ -5,6 +5,7 @@ mod power;
 mod file_source;
 mod screen_source;
 mod source;
+mod status;
 mod web;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -116,6 +117,11 @@ async fn main() -> anyhow::Result<()> {
             anyhow::bail!("{} not found: run scripts/make-cert.sh once (or pass --cert/--key)", path.display());
         }
     }
+    // First, so a second instance fails before the screen-share dialog.
+    let page = (args.web_port != 0).then(|| format!("https://{}:{}", web::local_name(), args.web_port));
+    let status = status::Status::new(page, None);
+    tokio::spawn(status.bind(proto::status::socket_path()).await?);
+
     let clip = match args.source {
         SourceKind::File => Some(file_source::Clip::load(&args.file)?),
         _ => None,
@@ -168,6 +174,7 @@ async fn main() -> anyhow::Result<()> {
         (Some(capture), port) => {
             let tv = hls::Hls::new(
                 capture.gpu().clone(),
+                status.clone(),
                 hls::Config {
                     port,
                     fps: args.hls_fps,
@@ -178,6 +185,7 @@ async fn main() -> anyhow::Result<()> {
             );
             tokio::spawn(tv.clone().bind().await?);
             info!("TV: {} (starts when a player opens it)", tv.url());
+            status.set_tv(Some(tv.url()));
             Some(tv)
         }
     };
@@ -194,18 +202,25 @@ async fn main() -> anyhow::Result<()> {
                 info!("ctrl+c: shutting down");
                 break;
             }
+            _ = status.stop_requested() => {
+                info!("shutting down (asked over the status socket)");
+                break;
+            }
         };
         let opts = opts.clone();
         let fps = args.fps;
         let clip = clip.clone();
         let screen = capture.as_ref().map(|c| (c.gpu().clone(), c.frames()));
         let bitrate = args.bitrate;
+        let status = status.clone();
         sessions.spawn(async move {
             let session = match pending.establish().await {
                 Ok(s) => s,
                 Err(e) => return info!("handshake failed: {e}"),
             };
             let remote = session.remote();
+            info!(%remote, transport = session.kind(), "session started");
+            let _listed = status.session(remote.ip(), session.kind());
             let result = match (clip, screen) {
                 (Some(clip), _) => stream_session(&session, FileSource::new(clip, fps), &opts).await,
                 (_, Some((gpu, frames))) => stream_session(&session, ScreenSource::new(gpu, frames, bitrate), &opts).await,

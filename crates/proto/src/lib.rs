@@ -19,6 +19,8 @@
 //! ([`ControlMsg`]). Each message starts with a type byte; `RequestKeyframe`
 //! is that byte alone.
 
+pub mod status;
+
 use std::fmt;
 
 pub const VERSION: u8 = 1;
