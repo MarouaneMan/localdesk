@@ -64,6 +64,10 @@ localdesk-tray                              # or LocalDesk in Activities; --star
 An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts and stops
 `localdesk` and shows what it's doing:
 
+![Tray icon states](docs/tray-icons.png)
+
+![Status and logs window](docs/tray-window.png)
+
 - Color: grey stopped, yellow starting/stopping (a first start waits on the share dialog),
   green running with nobody, blue a phone is connected, orange the TV is watching, red it
   failed. A badge counts viewers (phones + TVs).
@@ -77,6 +81,10 @@ An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts
   log stays in the terminal. Launching the tray again opens the running one's window.
 - First run adds `~/.local/share/applications/dev.localdesk.Tray.desktop` (Activities);
   "Start at login" writes the same entry to `~/.config/autostart/`.
+
+The images are generated, with made-up data: `localdesk-tray --screenshot docs/tray-window.png`
+renders the window, and `cargo test -p tray dump -- --ignored` writes the icons (as PPM, to
+`/tmp/localdesk-icons`).
 
 The tray learns the state from the server's status socket, `$XDG_RUNTIME_DIR/localdesk.sock`
 (0600): one JSON line (`proto::status::Snapshot`) on connect and on every change; writing

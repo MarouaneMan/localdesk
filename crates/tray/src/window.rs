@@ -165,6 +165,10 @@ impl Window {
         w
     }
 
+    pub fn widget(&self) -> &gtk::ApplicationWindow {
+        &self.win
+    }
+
     /// Shows the window; `token` is the XDG activation token of the click (Wayland only raises
     /// a window that presents one, and GNOME's busy cursor stops when it's used).
     pub fn present(&self, token: Option<&str>) {

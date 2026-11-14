@@ -145,7 +145,7 @@ mod tests {
     fn dump() {
         let dir = std::env::temp_dir().join("localdesk-icons");
         std::fs::create_dir_all(&dir).unwrap();
-        for (name, color, badge) in [("stopped", GREY, 0), ("idle", GREEN, 0), ("phone", BLUE, 1), ("tv", ORANGE, 2), ("many", BLUE, 12), ("failed", RED, 0)] {
+        for (name, color, badge) in [("stopped", GREY, 0), ("starting", YELLOW, 0), ("idle", GREEN, 0), ("phone", BLUE, 1), ("tv", ORANGE, 2), ("many", BLUE, 12), ("failed", RED, 0)] {
             let p = render(64, color, badge);
             // Over a dark panel color, like GNOME's top bar.
             let mut ppm = b"P6 64 64 255\n".to_vec();

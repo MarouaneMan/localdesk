@@ -7,6 +7,7 @@
 //! `localdesk-tray --start` also starts the server right away. Launching it again while it
 //! runs opens the window of the running one (GTK's single-instance application).
 
+mod demo;
 mod desktop;
 mod hub;
 mod icon;
@@ -30,9 +31,19 @@ use crate::supervisor::Cmd;
 
 fn main() -> glib::ExitCode {
     let mut start_now = false;
-    for arg in std::env::args().skip(1) {
+    let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--start" => start_now = true,
+            // Docs only: the window with made-up data, rendered to a PNG (see demo.rs).
+            "--screenshot" => match args.next() {
+                Some(p) => screenshot = Some(p.into()),
+                None => {
+                    eprintln!("--screenshot needs a file name");
+                    return glib::ExitCode::FAILURE;
+                }
+            },
             "-h" | "--help" => {
                 println!("localdesk-tray [--start]\n\nLocalDesk in the top bar. --start: start the server right away.");
                 return glib::ExitCode::SUCCESS;
@@ -42,6 +53,19 @@ fn main() -> glib::ExitCode {
                 return glib::ExitCode::FAILURE;
             }
         }
+    }
+
+    if let Some(out) = screenshot {
+        // Its own app id and no D-Bus uniqueness: works while the real tray runs.
+        let app = gtk::Application::builder()
+            .application_id(format!("{}.Screenshot", desktop::APP_ID))
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.connect_activate(move |app| {
+            let (tx, _rx) = async_channel::unbounded();
+            demo::screenshot(app, Arc::new(Hub::new(tx)), out.clone());
+        });
+        return app.run_with_args::<&str>(&[]);
     }
 
     let app = gtk::Application::builder().application_id(desktop::APP_ID).build();
