@@ -251,7 +251,16 @@ void Sni::build_menu() {
                          for (auto& cb : hub->on_changed) cb();
                      }});
     items.push_back({.label = "Quit", .icon = "application-exit", .activate = action([hub] { hub->command(Cmd::Quit); })});
-    for (size_t i = 0; i < items.size(); i++) items[i].id = int32_t(i + 1);
+    // An id is never reused for something else: GNOME's AppIndicator extension keeps what it
+    // learned about an id (label, icon, enabled, separator) across layout updates, so a reused
+    // id showed the old item's look (a greyed-out Quit, separators as items). An item that is
+    // unchanged at the same place keeps its id, so a click on a menu fetched earlier still works.
+    auto same = [](const Item& a, const Item& b) {
+        return a.label == b.label && a.enabled == b.enabled && a.separator == b.separator && a.icon == b.icon && a.check == b.check;
+    };
+    for (size_t i = 0; i < items.size(); i++) {
+        items[i].id = i < items_.size() && same(items[i], items_[i]) ? items_[i].id : next_id_++;
+    }
     items_ = std::move(items);
 }
 
@@ -334,6 +343,13 @@ GVariant* Sni::layout() const {
     return g_variant_new("(ia{sv}av)", 0, &root, &kids);
 }
 
+const Sni::Item* Sni::find(int32_t id) const {
+    for (auto& it : items_) {
+        if (it.id == id) return &it;
+    }
+    return nullptr;
+}
+
 void Sni::menu_call(GDBusConnection*, const char*, const char*, const char*, const char* method, GVariant* params,
                     GDBusMethodInvocation* inv, gpointer self) {
     auto* s = static_cast<Sni*>(self);
@@ -350,7 +366,7 @@ void Sni::menu_call(GDBusConnection*, const char*, const char*, const char*, con
         g_variant_builder_init(&b, G_VARIANT_TYPE("a(ia{sv})"));
         int32_t id;
         while (g_variant_iter_next(ids, "i", &id)) {
-            if (id >= 1 && size_t(id) <= s->items_.size()) g_variant_builder_add(&b, "(i@a{sv})", id, s->item_props(s->items_[id - 1]));
+            if (auto* it = s->find(id)) g_variant_builder_add(&b, "(i@a{sv})", id, s->item_props(*it));
         }
         g_variant_iter_free(ids);
         return g_dbus_method_invocation_return_value(inv, g_variant_new("(a(ia{sv}))", &b));
@@ -359,8 +375,8 @@ void Sni::menu_call(GDBusConnection*, const char*, const char*, const char*, con
         int32_t id;
         const char* name;
         g_variant_get(params, "(i&s)", &id, &name);
-        if (id >= 1 && size_t(id) <= s->items_.size()) {
-            GVariant* props = s->item_props(s->items_[id - 1]);
+        if (auto* it = s->find(id)) {
+            GVariant* props = s->item_props(*it);
             GVariant* v = g_variant_lookup_value(props, name, nullptr);
             g_variant_unref(g_variant_ref_sink(props));
             if (v) return g_dbus_method_invocation_return_value(inv, g_variant_new("(v)", v));
@@ -368,9 +384,10 @@ void Sni::menu_call(GDBusConnection*, const char*, const char*, const char*, con
         return g_dbus_method_invocation_return_dbus_error(inv, "com.canonical.dbusmenu.Error", "no such property");
     }
     auto event = [&](int32_t id, const char* what) {
-        if (std::string(what) != "clicked" || id < 1 || size_t(id) > s->items_.size()) return;
+        auto* found = s->find(id);
+        if (std::string(what) != "clicked" || !found) return;
         // Copy: the action may rebuild the menu.
-        Item it = s->items_[id - 1];
+        Item it = *found;
         if (it.enabled && it.activate) it.activate(s->take_token());
     };
     if (m == "Event") {
