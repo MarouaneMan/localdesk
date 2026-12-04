@@ -40,6 +40,9 @@ constexpr auto HANDSHAKE_TIMEOUT = std::chrono::seconds(10);
 constexpr size_t QUEUE = 16;
 // Largest message accepted from the client (control messages are a few bytes).
 constexpr size_t MAX_MESSAGE = 64 * 1024;
+// Pongs and close replies waiting to be written. A client that pings faster than it reads
+// would otherwise grow this without bound.
+constexpr size_t MAX_REPLIES = 16;
 
 std::string accept_key(std::string_view key) {
     std::string in = std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -271,6 +274,7 @@ private:
             }
         }
         in.erase(in.begin(), in.begin() + ptrdiff_t(pos));
+        if (replies_.size() > MAX_REPLIES) fail("client pings faster than it reads");
         return open;
     }
 

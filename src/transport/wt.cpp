@@ -23,7 +23,6 @@
 #include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -36,7 +35,9 @@
 #include <map>
 #include <unordered_map>
 
+#include "common/fd.h"
 #include "common/log.h"
+#include "transport/tls.h"
 
 namespace ld::transport {
 namespace {
@@ -61,6 +62,10 @@ constexpr size_t MAX_PKT = 1500;
 constexpr size_t BURST = 64;
 // Bytes per GSO sendmsg (the kernel takes up to 64 KiB).
 constexpr size_t GSO_MAX_BYTES = 65'000;
+// Largest HTTP/3 frame kept in memory (a request's HEADERS). Larger frames that we ignore anyway
+// (DATA on the session stream) are skipped without buffering; a larger HEADERS ends the
+// connection.
+constexpr uint64_t MAX_FRAME = 64 * 1024;
 
 // HTTP/3 and WebTransport numbers.
 constexpr uint64_t H3_STREAM_CONTROL = 0x00;
@@ -156,6 +161,7 @@ enum class InKind { Unknown, Ignore, Request, Control };
 struct InStream {
     InKind kind = InKind::Unknown;
     std::vector<uint8_t> buf;
+    uint64_t skip = 0;  // bytes of an ignored frame still to drop
     nghttp3_qpack_stream_context* qpack = nullptr;
     bool answered = false;
 };
@@ -194,7 +200,8 @@ struct WtServer::Core : std::enable_shared_from_this<WtServer::Core> {
         bool dead = false;
     };
 
-    int fd = -1, wake = -1;
+    Fd fd;
+    EventFd wake;
     uint16_t port = 0;
     SSL_CTX* ssl_ctx = nullptr;
     std::shared_ptr<Channel<std::unique_ptr<Pending>>> out;
@@ -212,8 +219,6 @@ struct WtServer::Core : std::enable_shared_from_this<WtServer::Core> {
     ngtcp2_callbacks callbacks{};
 
     ~Core() {
-        if (fd >= 0) close(fd);
-        if (wake >= 0) close(wake);
         if (ssl_ctx) SSL_CTX_free(ssl_ctx);
     }
 
@@ -224,8 +229,7 @@ struct WtServer::Core : std::enable_shared_from_this<WtServer::Core> {
             std::lock_guard lock(cmd_mutex);
             cmds.push_back(std::move(f));
         }
-        uint64_t one = 1;
-        (void)!write(wake, &one, sizeof one);
+        wake.notify();
     }
 
     void run();
@@ -330,19 +334,6 @@ int extend_max_stream_data_cb(ngtcp2_conn*, int64_t id, uint64_t, void* user_dat
     return 0;
 }
 
-std::string conn_error(int rv) { return ngtcp2_strerror(rv); }
-
-std::string tls_errors() {
-    std::string out;
-    while (unsigned long e = ERR_get_error()) {
-        char buf[256];
-        ERR_error_string_n(e, buf, sizeof buf);
-        if (!out.empty()) out += "; ";
-        out += buf;
-    }
-    return out.empty() ? "unknown TLS error" : out;
-}
-
 // A WebTransport session as seen by the session thread.
 class WtSession final : public Session {
 public:
@@ -439,14 +430,13 @@ void WtServer::Core::run() {
         int timeout = -1;
         if (next != UINT64_MAX) timeout = next <= now ? 0 : int((next - now + 999'999) / 1'000'000);
 
-        pollfd p[2] = {{fd, POLLIN, 0}, {wake, POLLIN, 0}};
+        pollfd p[2] = {{fd.get(), POLLIN, 0}, {wake.get(), POLLIN, 0}};
         if (poll(p, 2, timeout) < 0 && errno != EINTR) {
             log::error(TARGET, "WebTransport poll: {}", std::strerror(errno));
-            return;
+            break;
         }
         if (p[1].revents & POLLIN) {
-            uint64_t v;
-            (void)!read(wake, &v, sizeof v);
+            wake.clear();
             std::vector<std::function<void()>> todo;
             {
                 std::lock_guard lock(cmd_mutex);
@@ -468,7 +458,7 @@ void WtServer::Core::run() {
                 msg.msg_iovlen = 1;
                 msg.msg_control = ctrl;
                 msg.msg_controllen = sizeof ctrl;
-                ssize_t n = recvmsg(fd, &msg, MSG_DONTWAIT);
+                ssize_t n = recvmsg(fd.get(), &msg, MSG_DONTWAIT);
                 if (n < 0) break;
                 remote.len = msg.msg_namelen;
                 SockAddr local;
@@ -513,7 +503,8 @@ void WtServer::Core::run() {
             }
         }
     }
-    // Shutting down: close everything.
+    // Shutting down (or poll failed): close everything; later posts are dropped.
+    stopping = true;
     for (auto& [_, c] : conns) {
         if (c->conn) close_conn(*c, H3_NO_ERROR, "server shutting down");
     }
@@ -530,7 +521,7 @@ void WtServer::Core::on_packet(const uint8_t* data, size_t len, const SockAddr& 
         uint32_t versions[] = {NGTCP2_PROTO_VER_V1};
         auto n = ngtcp2_pkt_write_version_negotiation(out, sizeof out, unused, vc.scid, vc.scidlen, vc.dcid, vc.dcidlen,
                                                       versions, 1);
-        if (n > 0) sendto(fd, out, size_t(n), 0, remote.sa(), remote.len);
+        if (n > 0) sendto(fd.get(), out, size_t(n), 0, remote.sa(), remote.len);
         return;
     }
     if (rv != 0) return;
@@ -562,7 +553,7 @@ void WtServer::Core::on_packet(const uint8_t* data, size_t len, const SockAddr& 
                       ngtcp2_conn_get_tls_alert(c->conn), c->remote.to_string());
             close_conn(*c, 0, "TLS");
         } else {
-            log::debug(TARGET, "read_pkt: {} remote={}", conn_error(rv), c->remote.to_string());
+            log::debug(TARGET, "read_pkt: {} remote={}", ngtcp2_strerror(rv), c->remote.to_string());
             close_conn(*c, 0, ngtcp2_strerror(rv));
         }
         return;
@@ -639,7 +630,10 @@ WtServer::Core::Conn* WtServer::Core::accept_conn(const uint8_t* data, size_t le
         return nullptr;
     }
     ngtcp2_conn_set_tls_native_handle(c->conn, c->octx);
-    nghttp3_qpack_decoder_new(&c->qpack, 0, 0, nghttp3_mem_default());
+    if (nghttp3_qpack_decoder_new(&c->qpack, 0, 0, nghttp3_mem_default()) != 0) {
+        destroy(*c);
+        return nullptr;
+    }
 
     register_cid(*c, scid.data, scid.datalen);
     register_cid(*c, hd.dcid.data, hd.dcid.datalen);  // the client uses it until it learns ours
@@ -683,7 +677,7 @@ void WtServer::Core::send_packet(Conn& c, const uint8_t* data, size_t len, size_
         msg.msg_controllen = CMSG_SPACE(sizeof(in6_pktinfo));
     }
     for (;;) {
-        if (sendmsg(fd, &msg, 0) >= 0) return;
+        if (sendmsg(fd.get(), &msg, 0) >= 0) return;
         if (errno == EINTR) continue;
         if (segment && segment < len && (errno == EIO || errno == EINVAL || errno == EOPNOTSUPP)) {
             // No GSO here (EIO: the device can't checksum-offload): one packet per call from now on.
@@ -693,7 +687,7 @@ void WtServer::Core::send_packet(Conn& c, const uint8_t* data, size_t len, size_
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             // The socket buffer is full: wait for room (rare; keeps packets in order).
-            pollfd p{fd, POLLOUT, 0};
+            pollfd p{fd.get(), POLLOUT, 0};
             poll(&p, 1, 10);
             continue;
         }
@@ -941,11 +935,31 @@ void WtServer::Core::on_stream_data(Conn& c, int64_t id, const uint8_t* data, si
 }
 
 void WtServer::Core::on_request(Conn& c, int64_t id, InStream& s, const uint8_t* data, size_t len) {
+    if (s.skip) {
+        size_t n = size_t(std::min<uint64_t>(s.skip, len));
+        s.skip -= n;
+        data += n;
+        len -= n;
+    }
     s.buf.insert(s.buf.end(), data, data + len);
     for (;;) {
         size_t pos = 0;
         uint64_t type, flen;
-        if (!get_varint(s.buf, pos, type) || !get_varint(s.buf, pos, flen) || s.buf.size() - pos < flen) return;
+        if (!get_varint(s.buf, pos, type) || !get_varint(s.buf, pos, flen)) return;
+        if (flen > MAX_FRAME) {
+            if (type == H3_FRAME_HEADERS && !s.answered) {
+                log::debug(TARGET, "request headers of {} bytes remote={}", flen, c.remote.to_string());
+                c.dead = true;
+                return;
+            }
+            // Drop it as it arrives instead of buffering it.
+            size_t have = std::min<size_t>(s.buf.size() - pos, size_t(flen));
+            s.skip = flen - have;
+            s.buf.erase(s.buf.begin(), s.buf.begin() + ptrdiff_t(pos + have));
+            if (s.skip) return;
+            continue;
+        }
+        if (s.buf.size() - pos < flen) return;
         std::vector<uint8_t> payload(s.buf.begin() + ptrdiff_t(pos), s.buf.begin() + ptrdiff_t(pos + flen));
         s.buf.erase(s.buf.begin(), s.buf.begin() + ptrdiff_t(pos + flen));
         if (type != H3_FRAME_HEADERS || s.answered) continue;  // DATA (capsules) and others: ignored
@@ -981,7 +995,7 @@ void WtServer::Core::on_request(Conn& c, int64_t id, InStream& s, const uint8_t*
             }
         }
         bool wt = ok && fields[":method"] == "CONNECT" && fields[":protocol"] == "webtransport";
-        log::info(TARGET, "session request authority=\"{}\" path=\"{}\"", fields[":authority"], fields[":path"]);
+        log::info(TARGET, "session request authority={:?} path={:?}", fields[":authority"], fields[":path"]);
         if (!wt || c.session) {
             // Not WebTransport, or a second session (one per connection): 404, done.
             c.out[id] = OutStream{.head = status_headers(404), .fin = true};
@@ -1009,12 +1023,12 @@ WtServer::WtServer(uint16_t port, const std::filesystem::path& cert, const std::
     RAND_bytes(c.reset_secret, sizeof c.reset_secret);
 
     c.ssl_ctx = SSL_CTX_new(TLS_server_method());
-    if (!c.ssl_ctx) fail("SSL_CTX_new: " + tls_errors());
+    if (!c.ssl_ctx) fail("SSL_CTX_new: " + tls::errors());
     SSL_CTX_set_min_proto_version(c.ssl_ctx, TLS1_3_VERSION);
     SSL_CTX_set_max_proto_version(c.ssl_ctx, TLS1_3_VERSION);
     with_context("loading " + cert.string() + " / " + key.string(), [&] {
-        if (SSL_CTX_use_certificate_chain_file(c.ssl_ctx, cert.c_str()) != 1) fail(tls_errors());
-        if (SSL_CTX_use_PrivateKey_file(c.ssl_ctx, key.c_str(), SSL_FILETYPE_PEM) != 1) fail(tls_errors());
+        if (SSL_CTX_use_certificate_chain_file(c.ssl_ctx, cert.c_str()) != 1) fail(tls::errors());
+        if (SSL_CTX_use_PrivateKey_file(c.ssl_ctx, key.c_str(), SSL_FILETYPE_PEM) != 1) fail(tls::errors());
         if (SSL_CTX_check_private_key(c.ssl_ctx) != 1) fail("the key doesn't match the certificate");
     });
     SSL_CTX_set_alpn_select_cb(
@@ -1051,18 +1065,16 @@ WtServer::WtServer(uint16_t port, const std::filesystem::path& cert, const std::
     cb.extend_max_local_streams_uni = extend_max_local_streams_uni_cb;
     cb.extend_max_stream_data = extend_max_stream_data_cb;
 
-    c.fd = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    if (c.fd < 0) fail_errno("socket");
+    c.fd = Fd(socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    if (!c.fd) fail_errno("socket");
     int one = 1, zero = 0;
-    setsockopt(c.fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
-    setsockopt(c.fd, IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, sizeof one);
+    setsockopt(c.fd.get(), IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+    setsockopt(c.fd.get(), IPPROTO_IPV6, IPV6_RECVPKTINFO, &one, sizeof one);
     sockaddr_in6 addr{};
     addr.sin6_family = AF_INET6;
     addr.sin6_port = htons(port);
     addr.sin6_addr = in6addr_any;
-    if (bind(c.fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0) fail_errno("binding udp/" + std::to_string(port));
-    c.wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-    if (c.wake < 0) fail_errno("eventfd");
+    if (bind(c.fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0) fail_errno("binding udp/" + std::to_string(port));
     log::info(TARGET, "WebTransport listening on udp/{}", port);
     c.thread = std::thread([core = core_.get()] { core->run(); });
 }
