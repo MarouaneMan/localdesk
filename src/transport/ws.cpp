@@ -27,6 +27,7 @@
 #include <format>
 
 #include "common/log.h"
+#include "transport/http.h"
 
 namespace ld::transport {
 namespace {
@@ -39,18 +40,6 @@ constexpr auto HANDSHAKE_TIMEOUT = std::chrono::seconds(10);
 constexpr size_t QUEUE = 16;
 // Largest message accepted from the client (control messages are a few bytes).
 constexpr size_t MAX_MESSAGE = 64 * 1024;
-
-std::string lower(std::string_view s) {
-    std::string o(s);
-    std::ranges::transform(o, o.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    return o;
-}
-
-std::string_view trim(std::string_view s) {
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
-    return s;
-}
 
 std::string accept_key(std::string_view key) {
     std::string in = std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -329,37 +318,17 @@ public:
 
 private:
     static void upgrade(tls::TlsStream& s) {
-        std::string head;
-        uint8_t buf[1024];
-        while (head.find("\r\n\r\n") == std::string::npos) {
-            size_t n = s.read(buf);
-            if (n == 0) fail("connection closed");
-            head.append(reinterpret_cast<char*>(buf), n);
-            if (head.size() > 16 * 1024) fail("request head too large");
+        http::Reader r(s);
+        auto req = http::read_request(r);
+        if (!req) fail("connection closed");
+        if (req->method != "GET" || req->upgrade != "websocket" || !req->ws_key || req->ws_version != "13") {
+            http::simple(s, "400 Bad Request", "Connection: close\r\n");
+            fail(std::format("not a WebSocket upgrade: {} {}", req->method, req->path));
         }
-        std::string key, upgrade_hdr, version;
-        size_t pos = head.find("\r\n");
-        std::string_view request_line(head.data(), pos);
-        while (pos != std::string::npos) {
-            size_t next = head.find("\r\n", pos + 2);
-            if (next == std::string::npos || next == pos + 2) break;
-            std::string_view line(head.data() + pos + 2, next - pos - 2);
-            pos = next;
-            auto colon = line.find(':');
-            if (colon == std::string_view::npos) continue;
-            auto name = lower(line.substr(0, colon));
-            auto value = trim(line.substr(colon + 1));
-            if (name == "sec-websocket-key") key = value;
-            else if (name == "upgrade") upgrade_hdr = lower(value);
-            else if (name == "sec-websocket-version") version = value;
-        }
-        if (!request_line.starts_with("GET ") || upgrade_hdr != "websocket" || key.empty() || version != "13") {
-            s.write_all("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-            fail("not a WebSocket upgrade: " + std::string(request_line));
-        }
+        // The client sends nothing more before our answer, so the Reader holds no extra bytes.
         s.write_all(std::format("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                                 "Sec-WebSocket-Accept: {}\r\n\r\n",
-                                accept_key(key)));
+                                accept_key(*req->ws_key)));
     }
 
     Fd fd_;

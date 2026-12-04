@@ -70,6 +70,7 @@ hls_dep = declare_dependency(link_with: hls, dependencies: [common_dep, fdk_aac]
 
 transport = static_library(
   'transport',
+  'src/transport/http.cpp',
   'src/transport/tls.cpp',
   'src/transport/ws.cpp',
   'src/transport/wt.cpp',
@@ -128,7 +129,6 @@ executable(
   'src/server/main.cpp',
   'src/server/source.cpp',
   'src/server/web.cpp',
-  'src/server/http.cpp',
   'src/server/status.cpp',
   'src/server/hls_server.cpp',
   'src/server/power.cpp',
@@ -188,7 +188,6 @@ test_exe = executable(
   'tests/test_http.cpp',
   'tests/test_status.cpp',
   'tests/test_tray.cpp',
-  'src/server/http.cpp',
   'src/server/status.cpp',
   'src/server/web.cpp',
   web_assets,

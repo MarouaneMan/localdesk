@@ -1,4 +1,4 @@
-#include "server/http.h"
+#include "transport/http.h"
 
 #include <charconv>
 #include <format>
@@ -23,6 +23,12 @@ std::string_view trim(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
     return s;
+}
+
+std::string lower(std::string_view s) {
+    std::string o(s);
+    for (char& c : o) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return o;
 }
 
 std::optional<size_t> parse_num(std::string_view s) {
@@ -90,6 +96,14 @@ std::optional<Request> read_request(Reader& r) {
             auto value = std::string(trim(text.substr(colon + 1)));
             if (iequals(name, "range")) req.range = value;
             else if (iequals(name, "host")) req.host = value;
+            else if (iequals(name, "upgrade")) req.upgrade = lower(value);
+            else if (iequals(name, "sec-websocket-key")) req.ws_key = value;
+            else if (iequals(name, "sec-websocket-version")) req.ws_version = value;
+            // Nothing here takes a body. Refusing one keeps its bytes from being read as the next
+            // request on a keep-alive connection.
+            else if (iequals(name, "transfer-encoding") || (iequals(name, "content-length") && value != "0")) {
+                fail("request with a body");
+            }
         }
     }
 }

@@ -8,7 +8,7 @@
 #include "capture/audio.h"
 #include "common/fd.h"
 #include "common/log.h"
-#include "server/http.h"
+#include "transport/http.h"
 
 namespace ld::server {
 namespace {

@@ -1,6 +1,6 @@
 #include <string>
 
-#include "server/http.h"
+#include "transport/http.h"
 #include "server/web.h"
 #include "test.h"
 
@@ -57,6 +57,32 @@ TEST(request_parsing_and_responses) {
     server::respond(s, *req);
     CHECK(s.out.starts_with("HTTP/1.1 404"));
     CHECK(!http::read_request(r));
+}
+
+TEST(websocket_upgrade_headers) {
+    MemStream s;
+    s.in = "GET /ws HTTP/1.1\r\nUpgrade: WebSocket\r\nSec-WebSocket-Key: abc==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    http::Reader r(s);
+    auto req = http::read_request(r);
+    REQUIRE(req);
+    CHECK_EQ(*req->upgrade, std::string("websocket"));
+    CHECK_EQ(*req->ws_key, std::string("abc=="));
+    CHECK_EQ(*req->ws_version, std::string("13"));
+}
+
+TEST(requests_with_a_body_are_refused) {
+    for (const char* head : {"POST / HTTP/1.1\r\nContent-Length: 5\r\n\r\nGET /", "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"}) {
+        MemStream s;
+        s.in = head;
+        http::Reader r(s);
+        bool threw = false;
+        try {
+            http::read_request(r);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
 }
 
 TEST(head_and_unsatisfiable_ranges) {

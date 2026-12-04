@@ -1,5 +1,6 @@
-// Minimal HTTP/1.1 for the page server and the TV stream: GET and HEAD, keep-alive, and single
-// byte ranges (Safari fetches <video> sources with Range and won't play them without a 206).
+// Minimal HTTP/1.1 for the page server, the TV stream and the WebSocket upgrade: GET and HEAD,
+// keep-alive, and single byte ranges (Safari fetches <video> sources with Range and won't play
+// them without a 206).
 #pragma once
 
 #include <optional>
@@ -14,6 +15,8 @@ namespace ld::http {
 struct Request {
     std::string method, path;
     std::optional<std::string> range, host;
+    // For the WebSocket upgrade (Upgrade is lowercased).
+    std::optional<std::string> upgrade, ws_key, ws_version;
 
     // The path without query or fragment.
     std::string file() const;
