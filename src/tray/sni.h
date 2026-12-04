@@ -59,6 +59,7 @@ private:
     std::string name_;
     guint own_id_ = 0, watch_id_ = 0, sni_reg_ = 0, menu_reg_ = 0;
     uint32_t revision_ = 1;
+    guint again_id_ = 0;  // timer that announces the icon once more
     std::vector<Item> items_;  // id 0 is the root
     int32_t next_id_ = 1;
     const Item* find(int32_t id) const;

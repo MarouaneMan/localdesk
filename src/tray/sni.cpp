@@ -109,6 +109,7 @@ Sni::Sni(Hub& hub, std::function<void(const std::string&)> failed) : hub_(hub), 
 }
 
 Sni::~Sni() {
+    if (again_id_) g_source_remove(again_id_);
     g_cancellable_cancel(cancel_);
     g_object_unref(cancel_);
     if (watch_id_) g_bus_unwatch_name(watch_id_);
@@ -192,6 +193,17 @@ void Sni::refresh() {
     emit(ITEM_PATH, ITEM_IFACE, "NewIcon", nullptr);
     emit(ITEM_PATH, ITEM_IFACE, "NewToolTip", nullptr);
     emit(MENU_PATH, MENU_IFACE, "LayoutUpdated", g_variant_new("(ui)", revision_, 0));
+    // GNOME's AppIndicator extension drops a NewIcon that arrives while it is still fetching
+    // the previous icon, so on Stop (yellow, then grey ~20 ms later) it kept showing yellow.
+    // Announce the icon once more after things settle.
+    if (again_id_) g_source_remove(again_id_);
+    again_id_ = g_timeout_add(250, [](gpointer self) -> gboolean {
+        auto* s = static_cast<Sni*>(self);
+        s->again_id_ = 0;
+        s->emit(ITEM_PATH, ITEM_IFACE, "NewIcon", nullptr);
+        s->emit(ITEM_PATH, ITEM_IFACE, "NewToolTip", nullptr);
+        return G_SOURCE_REMOVE;
+    }, this);
 }
 
 std::optional<std::string> Sni::take_token() { return std::exchange(token_, std::nullopt); }
