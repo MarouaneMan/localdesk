@@ -11,9 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 
-#include "common/sync.h"
 
 typedef struct _GDBusConnection GDBusConnection;
 
@@ -24,8 +22,8 @@ enum class Button { Left, Right };
 
 struct Remote;
 
-// Pointer input into the shared monitor. Cheap to copy. Events go to one worker thread that
-// applies them in order; of several queued moves only the newest is applied.
+// Pointer input into the shared monitor. Cheap to copy, callable from any thread; events are
+// sent without waiting for the portal's reply.
 class Input {
 public:
     explicit Input(std::shared_ptr<Remote> r) : remote_(std::move(r)) {}
