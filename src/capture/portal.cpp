@@ -238,8 +238,17 @@ struct Remote {
     }
 
     void apply(const Event& ev) {
-        call("NotifyPointerMotionAbsolute", g_variant_new("(oa{sv}udd)", session.c_str(), nullptr, node_id,
-                                                          std::clamp(ev.x, 0.0, 1.0) * width, std::clamp(ev.y, 0.0, 1.0) * height));
+        // 0..1 onto the first..last pixel: the portal refuses a position on the far edge
+        // (x == width), where a hard swipe pins the pointer.
+        double x = std::clamp(ev.x, 0.0, 1.0) * std::max(width - 1, 0.0);
+        double y = std::clamp(ev.y, 0.0, 1.0) * std::max(height - 1, 0.0);
+        try {
+            call("NotifyPointerMotionAbsolute", g_variant_new("(oa{sv}udd)", session.c_str(), nullptr, node_id, x, y));
+        } catch (const std::exception& e) {
+            // A click still happens, wherever the pointer is.
+            if (ev.kind != EventKind::Click) throw;
+            log::warn(TARGET, "pointer input failed: {}", e.what());
+        }
         if (ev.kind != EventKind::Click) return;
         // Linux input event codes: BTN_LEFT, BTN_RIGHT.
         int code = ev.button == Button::Left ? 0x110 : 0x111;
