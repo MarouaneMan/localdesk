@@ -15,10 +15,24 @@ constexpr auto IDLE_TIMEOUT = std::chrono::seconds(30);
 
 }  // namespace
 
-void respond(tls::Stream& w, const http::Request& req) {
+Site::Site(uint16_t stream_port) {
+    constexpr std::string_view TAG = R"(name="localdesk-port" content=")";
+    for (const auto& a : assets()) {
+        if (std::string_view(a.path) == "/index.html") index_.assign(reinterpret_cast<const char*>(a.data), a.size);
+    }
+    auto at = index_.find(TAG);
+    auto end = at == std::string::npos ? at : index_.find('"', at + TAG.size());
+    if (end == std::string::npos) fail("the embedded index.html has no localdesk-port meta tag");
+    index_.replace(at + TAG.size(), end - at - TAG.size(), std::to_string(stream_port));
+}
+
+void Site::respond(tls::Stream& w, const http::Request& req) const {
     if (req.method != "GET" && req.method != "HEAD") return http::simple(w, "405 Method Not Allowed", "Allow: GET, HEAD\r\n");
     std::string path = req.file();
-    if (path == "/") path = "/index.html";
+    if (path == "/" || path == "/index.html") {
+        return http::send(w, req, http::content_type(".html"), "no-cache", "",
+                          {reinterpret_cast<const uint8_t*>(index_.data()), index_.size()});
+    }
     for (const auto& a : assets()) {
         if (path == a.path) {
             // Vite puts a content hash in every file name under /assets/, so those never change.
@@ -31,7 +45,7 @@ void respond(tls::Stream& w, const http::Request& req) {
 
 namespace {
 
-void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
+void connection(Fd owned, SockAddr addr, tls::Ctx ctx, const Site& site) {
     int fd = owned.get();  // still open: the stream below owns it
     auto ms = [](auto d) { return std::chrono::duration_cast<std::chrono::milliseconds>(d); };
     tls::set_timeouts(fd, ms(HANDSHAKE_TIMEOUT), ms(HANDSHAKE_TIMEOUT));
@@ -72,7 +86,7 @@ void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
             }
             first = false;
             if (!req) return;  // client closed
-            respond(s, *req);
+            site.respond(s, *req);
             log::debug(TARGET, "web request remote={} method={} path={}", addr.to_string(), req->method, req->path);
         }
     } catch (const std::exception& e) {
@@ -83,9 +97,10 @@ void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
 }  // namespace
 
 // One thread per connection; they end on their own (idle timeout).
-WebServer::WebServer(uint16_t port, tls::Ctx tls)
-    : acceptor_(tcp_listen(port, "the web page"), "web", [ctx = std::move(tls)](Fd fd, SockAddr addr) {
-          std::thread([fd = std::move(fd), addr, ctx]() mutable { connection(std::move(fd), addr, ctx); }).detach();
+WebServer::WebServer(uint16_t port, tls::Ctx tls, std::shared_ptr<const Site> site)
+    : acceptor_(tcp_listen(port, "the web page"), "web", [ctx = std::move(tls), site = std::move(site)](Fd fd, SockAddr addr) {
+          // Each connection holds the site, so it stays valid however long the thread runs.
+          std::thread([fd = std::move(fd), addr, ctx, site]() mutable { connection(std::move(fd), addr, ctx, *site); }).detach();
       }) {}
 
 }  // namespace ld::server

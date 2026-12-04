@@ -46,7 +46,8 @@ TEST(request_parsing_and_responses) {
     CHECK((*req == http::Request{"GET", "/?x=1", "bytes=0-1", "a"}));
     CHECK_EQ(req->file(), std::string("/"));
 
-    server::respond(s, *req);
+    server::Site site(4433);
+    site.respond(s, *req);
     CHECK(s.out.starts_with("HTTP/1.1 206 Partial Content\r\n"));
     CHECK(s.out.find("Content-Type: text/html") != std::string::npos);
     CHECK(s.out.ends_with("\r\n\r\n<!"));
@@ -54,9 +55,16 @@ TEST(request_parsing_and_responses) {
     s.out.clear();
     req = http::read_request(r);
     REQUIRE(req);
-    server::respond(s, *req);
+    site.respond(s, *req);
     CHECK(s.out.starts_with("HTTP/1.1 404"));
     CHECK(!http::read_request(r));
+}
+
+TEST(page_carries_the_stream_port) {
+    MemStream s;
+    server::Site(14433).respond(s, http::Request{"GET", "/", std::nullopt, std::nullopt});
+    CHECK(s.out.find(R"(name="localdesk-port" content="14433")") != std::string::npos);
+    CHECK(s.out.find(R"(content="4433")") == std::string::npos);
 }
 
 TEST(websocket_upgrade_headers) {

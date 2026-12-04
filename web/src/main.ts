@@ -6,7 +6,13 @@ import { Renderer } from "./renderer";
 import { Stats, type Snapshot } from "./stats";
 import { Trackpad } from "./trackpad";
 
-const SERVER_PORT = 4433; // UDP for WebTransport, TCP for WebSocket
+/** The stream port from the page's localdesk-port meta tag (see index.html), else 4433. */
+function streamPort(): number {
+  const v = Number(document.querySelector<HTMLMetaElement>('meta[name="localdesk-port"]')?.content);
+  return Number.isInteger(v) && v > 0 && v < 65536 ? v : 4433;
+}
+
+const SERVER_PORT = streamPort(); // UDP for WebTransport, TCP for WebSocket
 const TRANSPORT = chooseTransport();
 
 const $ = (id: string) => document.getElementById(id)!;

@@ -158,7 +158,8 @@ int main(int argc, char** argv) {
         server.set_wakeup(main_wake);
         std::unique_ptr<server::WebServer> web;
         if (a.web_port != 0) {
-            web = std::make_unique<server::WebServer>(a.web_port, tls::server_ctx(a.cert, a.key));
+            web = std::make_unique<server::WebServer>(a.web_port, tls::server_ctx(a.cert, a.key),
+                                                      std::make_shared<server::Site>(a.port));
             log::info(TARGET, "open https://{}:{}", local_name(), a.web_port);
         }
 
