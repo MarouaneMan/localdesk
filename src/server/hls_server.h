@@ -22,6 +22,7 @@
 #include <optional>
 #include <thread>
 
+#include "common/fd.h"
 #include "gpu/gpu.hpp"
 #include "hls/hls.h"
 #include "server/status.h"
@@ -55,9 +56,8 @@ public:
     };
 
 private:
-    void accept_loop();
     void idle_loop();
-    void connection(int fd, SockAddr addr);
+    void connection(Fd fd, SockAddr addr);
     std::optional<std::string> playlist();
     Bytes segment(uint64_t seq);
     void watching();
@@ -75,9 +75,9 @@ private:
     std::unique_ptr<Pipeline> pipeline_;
     std::optional<Clock::time_point> last_start_;
 
-    int fd_ = -1, quit_ = -1;
     std::atomic<bool> quitting_{false};
-    std::thread acceptor_, idler_;
+    std::unique_ptr<Acceptor> acceptor_;
+    std::thread idler_;
     std::mutex idle_m_;
     std::condition_variable idle_cv_;
 };

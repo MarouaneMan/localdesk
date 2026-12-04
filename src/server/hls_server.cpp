@@ -1,16 +1,12 @@
 #include "server/hls_server.h"
 
 #include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
-#include <cerrno>
-#include <cstring>
 #include <format>
 
 #include "capture/audio.h"
+#include "common/fd.h"
 #include "common/log.h"
 #include "server/http.h"
 
@@ -69,9 +65,11 @@ Hls::Hls(gpu::Gpu gpu, std::shared_ptr<Status> status, HlsConfig cfg)
 Hls::~Hls() { shutdown(); }
 
 void Hls::bind() {
-    fd_ = tcp_listen(cfg_.port, "the TV stream");
-    quit_ = eventfd(0, EFD_CLOEXEC);
-    acceptor_ = std::thread([this] { accept_loop(); });
+    // Each connection's thread holds a reference, so a late request can't outlive us.
+    acceptor_ = std::make_unique<Acceptor>(tcp_listen(cfg_.port, "the TV stream"), "tv", [this](Fd fd, SockAddr addr) {
+        std::thread([self = shared_from_this(), fd = std::move(fd), addr]() mutable { self->connection(std::move(fd), addr); })
+            .detach();
+    });
     idler_ = std::thread([this] { idle_loop(); });
 }
 
@@ -85,33 +83,9 @@ void Hls::shutdown() {
     }
     if (p) stop_pipeline(std::move(p));
     if (quitting_.exchange(true)) return;
-    if (fd_ < 0) return;
-    uint64_t one = 1;
-    (void)!write(quit_, &one, sizeof one);
+    acceptor_.reset();
     idle_cv_.notify_all();
-    acceptor_.join();
-    idler_.join();
-    close(fd_);
-    close(quit_);
-}
-
-void Hls::accept_loop() {
-    for (;;) {
-        pollfd p[2] = {{fd_, POLLIN, 0}, {quit_, POLLIN, 0}};
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            return;
-        }
-        if (p[1].revents) return;
-        SockAddr addr;
-        addr.len = sizeof addr.ss;
-        int fd = accept4(fd_, addr.sa(), &addr.len, SOCK_CLOEXEC);
-        if (fd < 0) {
-            if (errno != EINTR) log::warn(TARGET, "tv: tcp accept: {}", std::strerror(errno));
-            continue;
-        }
-        std::thread([self = shared_from_this(), fd, addr] { self->connection(fd, addr); }).detach();
-    }
+    if (idler_.joinable()) idler_.join();
 }
 
 void Hls::idle_loop() {
@@ -138,12 +112,12 @@ void Hls::stop_pipeline(std::unique_ptr<Pipeline> p) {
     if (p->thread.joinable()) p->thread.join();
 }
 
-void Hls::connection(int fd, SockAddr addr) {
+void Hls::connection(Fd fd, SockAddr addr) {
     int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    setsockopt(fd.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(IDLE_TIMEOUT);
-    tls::set_timeouts(fd, ms, ms);
-    tls::TcpStream s(fd);
+    tls::set_timeouts(fd.get(), ms, ms);
+    tls::TcpStream s(std::move(fd));
     http::Reader r(s);
     // Web players on other origins may fetch these too.
     constexpr std::string_view CORS = "Access-Control-Allow-Origin: *\r\n";

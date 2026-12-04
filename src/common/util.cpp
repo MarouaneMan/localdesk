@@ -1,7 +1,6 @@
 #include "common/util.h"
 
 #include <arpa/inet.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cstdlib>
@@ -80,25 +79,6 @@ std::string SockAddr::to_string() const {
     // Rust printed IPv4-mapped peers of a [::] socket as [::ffff:a.b.c.d]:port; the plain
     // IPv4 form reads better and is what the status socket shows anyway.
     return v6 ? "[" + ip() + "]:" + std::to_string(port) : ip() + ":" + std::to_string(port);
-}
-
-int tcp_listen(uint16_t port, const std::string& what) {
-    int fd = socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) fail_errno("socket for " + what);
-    int one = 1, zero = 0;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
-    sockaddr_in6 addr{};
-    addr.sin6_family = AF_INET6;
-    addr.sin6_port = htons(port);
-    addr.sin6_addr = in6addr_any;
-    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) < 0 || listen(fd, 64) < 0) {
-        int e = errno;
-        close(fd);
-        errno = e;
-        fail_errno("binding tcp/" + std::to_string(port) + " for " + what);
-    }
-    return fd;
 }
 
 }  // namespace ld

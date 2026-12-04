@@ -11,6 +11,8 @@
 #include <span>
 #include <string>
 
+#include "common/fd.h"
+
 namespace ld::tls {
 
 struct CtxDeleter {
@@ -34,36 +36,36 @@ public:
     void write_all(std::string_view s) { write_all({reinterpret_cast<const uint8_t*>(s.data()), s.size()}); }
 };
 
-// Takes `fd`; closes it.
 class TcpStream : public Stream {
 public:
-    explicit TcpStream(int fd) : fd_(fd) {}
-    ~TcpStream() override;
+    explicit TcpStream(Fd fd) : fd_(std::move(fd)) {}
     size_t read(std::span<uint8_t> buf) override;
     using Stream::write_all;
     void write_all(std::span<const uint8_t> buf) override;
 
 private:
-    int fd_;
+    Fd fd_;
 };
 
-// Takes `fd`; closes it. The TLS handshake runs in accept().
+// The TLS handshake runs in accept().
 class TlsStream : public Stream {
 public:
-    TlsStream(const Ctx& ctx, int fd);
+    TlsStream(const Ctx& ctx, Fd fd);
     ~TlsStream() override;
+    TlsStream(const TlsStream&) = delete;
+    TlsStream& operator=(const TlsStream&) = delete;
     // Server handshake. Throws (with OpenSSL's reason) on failure or timeout.
     void accept();
     size_t read(std::span<uint8_t> buf) override;
     using Stream::write_all;
     void write_all(std::span<const uint8_t> buf) override;
     SSL* ssl() { return ssl_; }
-    int fd() const { return fd_; }
+    int fd() const { return fd_.get(); }
 
 private:
     Ctx ctx_;
+    Fd fd_;  // declared before ssl_: freed after it
     SSL* ssl_;
-    int fd_;
 };
 
 // Socket read/write timeouts (SO_RCVTIMEO / SO_SNDTIMEO).

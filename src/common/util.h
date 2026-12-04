@@ -62,7 +62,4 @@ struct SockAddr {
     std::string ip() const;
 };
 
-// A TCP listener on [::]:port, IPv4 and IPv6. Throws with `what` in the message.
-int tcp_listen(uint16_t port, const std::string& what);
-
 }  // namespace ld

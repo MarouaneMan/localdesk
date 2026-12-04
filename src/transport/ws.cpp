@@ -11,12 +11,12 @@
 
 #include "transport/ws.h"
 
+#include <fcntl.h>
 #include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 #include <poll.h>
-#include <sys/eventfd.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -79,16 +79,13 @@ public:
     WsSession(std::unique_ptr<tls::TlsStream> stream, SockAddr addr)
         : stream_(std::move(stream)), frames_(QUEUE), controls_(std::make_shared<Channel<proto::ControlMsg>>()) {
         remote_ = addr;
-        wake_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
-        if (wake_ < 0) fail_errno("eventfd");
         thread_ = std::thread([this] { run(); });
     }
 
     ~WsSession() override {
         frames_.close();
-        poke();
+        wake_.notify();
         thread_.join();
-        close(wake_);
     }
 
     const char* kind() const override { return "WebSocket"; }
@@ -104,7 +101,7 @@ public:
         msg.insert(msg.end(), payload->begin(), payload->end());
         if (dead_) fail("WebSocket closed");
         switch (frames_.push_for({hold, std::move(msg)}, STALLED)) {
-            case PushResult::Ok: poke(); return;
+            case PushResult::Ok: wake_.notify(); return;
             case PushResult::Closed: fail("WebSocket closed");
             case PushResult::Timeout:
                 fail(std::format("client read nothing for {}s (seq {}, {} frames queued)",
@@ -117,11 +114,6 @@ private:
         Clock::duration hold;
         std::vector<uint8_t> msg;
     };
-
-    void poke() {
-        uint64_t one = 1;
-        (void)!write(wake_, &one, sizeof one);
-    }
 
     // The I/O loop: until the client closes, an error, or the session is dropped.
     void run() {
@@ -143,7 +135,7 @@ private:
         std::optional<Out> held;  // a frame waiting out its `hold`
         Clock::time_point held_until{};
         bool closing = false;  // close frame queued: end once it's out
-        bool want_write_for_read = false, want_read_for_write = false;
+        bool want_write_for_read = false;  // SSL_read needs the socket writable
         std::vector<uint8_t> in;
         uint8_t buf[16384];
 
@@ -184,11 +176,7 @@ private:
                     continue;
                 }
                 int e = SSL_get_error(ssl, n);
-                if (e == SSL_ERROR_WANT_WRITE) break;
-                if (e == SSL_ERROR_WANT_READ) {
-                    want_read_for_write = true;
-                    break;
-                }
+                if (e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ) break;  // we always poll for reading
                 fail(e == SSL_ERROR_SYSCALL ? std::format("write: {}", std::strerror(errno)) : "write: " + tls::errors());
             }
             if (out_off == out.size() && !out.empty()) continue;  // refill right away
@@ -216,7 +204,7 @@ private:
             }
             if (!replies_.empty() && out_off == out.size()) continue;
 
-            pollfd p[2] = {{fd, POLLIN, 0}, {wake_, POLLIN, 0}};
+            pollfd p[2] = {{fd, POLLIN, 0}, {wake_.get(), POLLIN, 0}};
             if (out_off < out.size() || want_write_for_read) p[0].events |= POLLOUT;
             int timeout = -1;
             if (held) {
@@ -224,11 +212,8 @@ private:
                 timeout = int(std::max<int64_t>(left, 0));
             }
             if (poll(p, 2, timeout) < 0 && errno != EINTR) fail_errno("poll");
-            if (p[1].revents & POLLIN) {
-                uint64_t v;
-                (void)!read(wake_, &v, sizeof v);
-            }
-            want_write_for_read = want_read_for_write = false;
+            if (p[1].revents & POLLIN) wake_.clear();
+            want_write_for_read = false;
         }
     }
 
@@ -318,24 +303,21 @@ private:
     std::vector<uint8_t> message_;              // a fragmented message being put together
     bool text_ = false;
     std::atomic<bool> dead_{false};
-    int wake_ = -1;
+    EventFd wake_;  // send_frame and the destructor wake the I/O thread
     std::thread thread_;
 };
 
 class WsPending final : public Pending {
 public:
-    WsPending(int fd, SockAddr addr, tls::Ctx ctx) : fd_(fd), addr_(addr), ctx_(std::move(ctx)) {}
-    ~WsPending() override {
-        if (fd_ >= 0) close(fd_);
-    }
+    WsPending(Fd fd, SockAddr addr, tls::Ctx ctx) : fd_(std::move(fd)), addr_(addr), ctx_(std::move(ctx)) {}
 
     // TLS and WebSocket handshakes, then the I/O thread takes over.
     std::unique_ptr<Session> establish() override {
         int one = 1;
-        setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        setsockopt(fd_.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(HANDSHAKE_TIMEOUT);
-        tls::set_timeouts(fd_, ms, ms);
-        auto stream = std::make_unique<tls::TlsStream>(ctx_, std::exchange(fd_, -1));
+        tls::set_timeouts(fd_.get(), ms, ms);
+        auto stream = std::make_unique<tls::TlsStream>(ctx_, std::move(fd_));
         with_context("TLS handshake", [&] { stream->accept(); });
         with_context("WebSocket handshake", [&] { upgrade(*stream); });
         int fd = stream->fd();
@@ -380,7 +362,7 @@ private:
                                 accept_key(key)));
     }
 
-    int fd_;
+    Fd fd_;
     SockAddr addr_;
     tls::Ctx ctx_;
 };
@@ -389,39 +371,11 @@ private:
 
 WsListener::WsListener(uint16_t port, const std::filesystem::path& cert, const std::filesystem::path& key,
                        std::shared_ptr<Channel<std::unique_ptr<Pending>>> out)
-    : ctx_(tls::server_ctx(cert, key)), out_(std::move(out)) {
-    fd_ = tcp_listen(port, "WebSocket");
-    stop_ = eventfd(0, EFD_CLOEXEC);
+    : acceptor_(tcp_listen(port, "WebSocket"), "WebSocket",
+                [ctx = tls::server_ctx(cert, key), out = std::move(out)](Fd fd, SockAddr addr) {
+                    out->push(std::make_unique<WsPending>(std::move(fd), addr, ctx));
+                }) {
     log::info(TARGET, "WebSocket listening on tcp/{}", port);
-    thread_ = std::thread([this] { run(); });
-}
-
-WsListener::~WsListener() {
-    uint64_t one = 1;
-    (void)!write(stop_, &one, sizeof one);
-    thread_.join();
-    close(fd_);
-    close(stop_);
-}
-
-void WsListener::run() {
-    for (;;) {
-        pollfd p[2] = {{fd_, POLLIN, 0}, {stop_, POLLIN, 0}};
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            log::warn(TARGET, "poll: {}", std::strerror(errno));
-            return;
-        }
-        if (p[1].revents) return;
-        SockAddr addr;
-        addr.len = sizeof addr.ss;
-        int fd = accept4(fd_, addr.sa(), &addr.len, SOCK_CLOEXEC);
-        if (fd < 0) {
-            if (errno != EINTR && errno != EAGAIN) log::warn(TARGET, "tcp accept: {}", std::strerror(errno));
-            continue;
-        }
-        out_->push(std::make_unique<WsPending>(fd, addr, ctx_));
-    }
 }
 
 }  // namespace ld::transport

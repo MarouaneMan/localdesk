@@ -1,8 +1,6 @@
 #include "server/status.h"
 
 #include <utility>
-#include <poll.h>
-#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -11,8 +9,8 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <unistd.h>
 
+#include "common/fd.h"
 #include "common/log.h"
 #include "common/util.h"
 
@@ -32,11 +30,9 @@ sockaddr_un unix_addr(const std::filesystem::path& p) {
 std::string plain_ip(const std::string& ip) { return ip.starts_with("::ffff:") && ip.find('.') != std::string::npos ? ip.substr(7) : ip; }
 
 bool answers(const std::filesystem::path& p) {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    Fd fd(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
     auto a = unix_addr(p);
-    bool ok = connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
-    close(fd);
-    return ok;
+    return fd && connect(fd.get(), reinterpret_cast<sockaddr*>(&a), sizeof a) == 0;
 }
 
 }  // namespace
@@ -56,19 +52,15 @@ Status::Status(std::optional<std::string> page, std::optional<std::string> tv) {
 }
 
 Status::~Status() {
-    if (listen_fd_ < 0) return;
+    if (!acceptor_) return;
     {
         std::lock_guard lock(clients_mutex_);
         quitting_ = true;
-        for (int fd : client_fds_) shutdown(fd, SHUT_RDWR);
+        for (auto& c : clients_) shutdown(c->fd.get(), SHUT_RDWR);  // ends the readers
     }
-    uint64_t one = 1;
-    (void)!write(quit_fd_, &one, sizeof one);
-    snapshot_.close();  // ends the client writers
-    acceptor_.join();
-    for (auto& t : clients_) t.join();
-    close(listen_fd_);
-    close(quit_fd_);
+    snapshot_.close();  // ends the writers
+    acceptor_.reset();
+    for (auto& c : clients_) c->thread.join();
     std::error_code ec;
     std::filesystem::remove(path_, ec);
 }
@@ -129,43 +121,32 @@ void Status::bind(const std::filesystem::path& path) {
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    Fd fd(socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    if (!fd) fail_errno("status socket");
     auto a = unix_addr(path);
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0 || listen(fd, 16) < 0) {
-        int e = errno;
-        close(fd);
-        errno = e;
+    if (::bind(fd.get(), reinterpret_cast<sockaddr*>(&a), sizeof a) < 0 || listen(fd.get(), 16) < 0) {
         fail_errno("binding " + path.string());
     }
     chmod(path.c_str(), 0600);
     path_ = path;
-    listen_fd_ = fd;
-    quit_fd_ = eventfd(0, EFD_CLOEXEC);
-    acceptor_ = std::thread([this] { accept_loop(); });
+    acceptor_ = std::make_unique<Acceptor>(std::move(fd), "status socket", [this](Fd fd, SockAddr) { add_client(std::move(fd)); });
 }
 
-void Status::accept_loop() {
-    for (;;) {
-        pollfd p[2] = {{listen_fd_, POLLIN, 0}, {quit_fd_, POLLIN, 0}};
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            return;
-        }
-        if (p[1].revents) return;
-        int fd = accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
-        if (fd < 0) {
-            log::warn(TARGET, "status socket: accept: {}", std::strerror(errno));
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-            continue;
-        }
-        std::lock_guard lock(clients_mutex_);
-        if (quitting_) {
-            close(fd);
-            return;
-        }
-        client_fds_.push_back(fd);
-        clients_.emplace_back([this, fd] { client(fd); });
-    }
+void Status::add_client(Fd fd) {
+    std::lock_guard lock(clients_mutex_);
+    if (quitting_) return;
+    // Join the clients that have finished, so threads don't pile up over a long run.
+    std::erase_if(clients_, [](const std::unique_ptr<Client>& c) {
+        if (!c->done) return false;
+        c->thread.join();
+        return true;
+    });
+    auto& c = clients_.emplace_back(std::make_unique<Client>());
+    c->fd = std::move(fd);
+    c->thread = std::thread([this, c = c.get()] {
+        client(c->fd.get());
+        c->done = true;
+    });
 }
 
 void Status::client(int fd) {
@@ -205,9 +186,6 @@ void Status::client(int fd) {
     }
     shutdown(fd, SHUT_RDWR);
     reader.join();
-    std::lock_guard lock(clients_mutex_);
-    std::erase(client_fds_, fd);
-    close(fd);
 }
 
 }  // namespace ld::server

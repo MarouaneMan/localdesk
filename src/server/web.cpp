@@ -1,13 +1,6 @@
 #include "server/web.h"
 
-#include <poll.h>
-#include <sys/eventfd.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
-#include <cerrno>
-#include <cstring>
-
+#include "common/fd.h"
 #include "common/log.h"
 #include "common/util.h"
 #include "server/http.h"
@@ -38,10 +31,11 @@ void respond(tls::Stream& w, const http::Request& req) {
 
 namespace {
 
-void connection(int fd, SockAddr addr, tls::Ctx ctx) {
+void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
+    int fd = owned.get();  // still open: the stream below owns it
     auto ms = [](auto d) { return std::chrono::duration_cast<std::chrono::milliseconds>(d); };
     tls::set_timeouts(fd, ms(HANDSHAKE_TIMEOUT), ms(HANDSHAKE_TIMEOUT));
-    tls::TlsStream s(ctx, fd);
+    tls::TlsStream s(ctx, std::move(owned));
     // A client that rejects our certificate does so after the server's side of the TLS 1.3
     // handshake is done, so it shows up as the first read failing.
     auto untrusted = [&](const std::string& e) {
@@ -82,38 +76,10 @@ void connection(int fd, SockAddr addr, tls::Ctx ctx) {
 
 }  // namespace
 
-WebServer::WebServer(uint16_t port, tls::Ctx tls) : tls_(std::move(tls)) {
-    fd_ = tcp_listen(port, "the web page");
-    quit_ = eventfd(0, EFD_CLOEXEC);
-    thread_ = std::thread([this] { run(); });
-}
-
-WebServer::~WebServer() {
-    uint64_t one = 1;
-    (void)!write(quit_, &one, sizeof one);
-    thread_.join();
-    close(fd_);
-    close(quit_);
-}
-
-// Accepts connections until destroyed, one thread each (they end on their own: idle timeout).
-void WebServer::run() {
-    for (;;) {
-        pollfd p[2] = {{fd_, POLLIN, 0}, {quit_, POLLIN, 0}};
-        if (poll(p, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            return;
-        }
-        if (p[1].revents) return;
-        SockAddr addr;
-        addr.len = sizeof addr.ss;
-        int fd = accept4(fd_, addr.sa(), &addr.len, SOCK_CLOEXEC);
-        if (fd < 0) {
-            if (errno != EINTR) log::warn(TARGET, "web: tcp accept: {}", std::strerror(errno));
-            continue;
-        }
-        std::thread([fd, addr, ctx = tls_] { connection(fd, addr, ctx); }).detach();
-    }
-}
+// One thread per connection; they end on their own (idle timeout).
+WebServer::WebServer(uint16_t port, tls::Ctx tls)
+    : acceptor_(tcp_listen(port, "the web page"), "web", [ctx = std::move(tls)](Fd fd, SockAddr addr) {
+          std::thread([fd = std::move(fd), addr, ctx]() mutable { connection(std::move(fd), addr, ctx); }).detach();
+      }) {}
 
 }  // namespace ld::server

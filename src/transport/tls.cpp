@@ -3,7 +3,6 @@
 #include <openssl/err.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
@@ -60,11 +59,9 @@ void set_timeouts(int fd, std::chrono::milliseconds read, std::chrono::milliseco
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &w, sizeof w);
 }
 
-TcpStream::~TcpStream() { close(fd_); }
-
 size_t TcpStream::read(std::span<uint8_t> buf) {
     for (;;) {
-        ssize_t n = ::recv(fd_, buf.data(), buf.size(), 0);
+        ssize_t n = ::recv(fd_.get(), buf.data(), buf.size(), 0);
         if (n >= 0) return size_t(n);
         if (errno == EINTR) continue;
         if (errno == EAGAIN) fail("timed out");
@@ -74,7 +71,7 @@ size_t TcpStream::read(std::span<uint8_t> buf) {
 
 void TcpStream::write_all(std::span<const uint8_t> buf) {
     while (!buf.empty()) {
-        ssize_t n = ::send(fd_, buf.data(), buf.size(), MSG_NOSIGNAL);
+        ssize_t n = ::send(fd_.get(), buf.data(), buf.size(), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) fail("write timed out");
@@ -84,18 +81,12 @@ void TcpStream::write_all(std::span<const uint8_t> buf) {
     }
 }
 
-TlsStream::TlsStream(const Ctx& ctx, int fd) : ctx_(ctx), ssl_(SSL_new(ctx.get())), fd_(fd) {
-    if (!ssl_) {
-        close(fd);
-        fail("SSL_new: " + errors());
-    }
-    SSL_set_fd(ssl_, fd);
+TlsStream::TlsStream(const Ctx& ctx, Fd fd) : ctx_(ctx), fd_(std::move(fd)), ssl_(SSL_new(ctx.get())) {
+    if (!ssl_) fail("SSL_new: " + errors());
+    SSL_set_fd(ssl_, fd_.get());
 }
 
-TlsStream::~TlsStream() {
-    SSL_free(ssl_);
-    close(fd_);
-}
+TlsStream::~TlsStream() { SSL_free(ssl_); }
 
 void TlsStream::accept() {
     ERR_clear_error();

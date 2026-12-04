@@ -6,8 +6,8 @@
 #include <memory>
 #include <span>
 #include <string_view>
-#include <thread>
 
+#include "common/fd.h"
 #include "server/http.h"
 #include "transport/tls.h"
 
@@ -27,14 +27,9 @@ void respond(tls::Stream& w, const http::Request& req);
 class WebServer {
 public:
     WebServer(uint16_t port, tls::Ctx tls);
-    ~WebServer();
 
 private:
-    void run();
-
-    int fd_ = -1, quit_ = -1;
-    tls::Ctx tls_;
-    std::thread thread_;
+    Acceptor acceptor_;
 };
 
 }  // namespace ld::server

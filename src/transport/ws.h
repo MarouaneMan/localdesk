@@ -1,9 +1,6 @@
 #pragma once
 
-#include <fcntl.h>
-
-#include <thread>
-
+#include "common/fd.h"
 #include "transport/tls.h"
 #include "transport/transport.h"
 
@@ -15,15 +12,9 @@ class WsListener {
 public:
     WsListener(uint16_t port, const std::filesystem::path& cert, const std::filesystem::path& key,
                std::shared_ptr<Channel<std::unique_ptr<Pending>>> out);
-    ~WsListener();
 
 private:
-    void run();
-
-    tls::Ctx ctx_;
-    std::shared_ptr<Channel<std::unique_ptr<Pending>>> out_;
-    int fd_ = -1, stop_ = -1;
-    std::thread thread_;
+    Acceptor acceptor_;
 };
 
 }  // namespace ld::transport

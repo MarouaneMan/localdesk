@@ -47,6 +47,7 @@ inc = include_directories('src')
 
 common = static_library(
   'common',
+  'src/common/fd.cpp',
   'src/common/log.cpp',
   'src/common/util.cpp',
   'src/proto/proto.cpp',

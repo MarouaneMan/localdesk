@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "common/fd.h"
 #include "common/sync.h"
 #include "proto/status.h"
 
@@ -57,7 +58,8 @@ public:
 
 private:
     friend class SessionGuard;
-    void accept_loop();
+    void add_client(Fd fd);
+    // Streams snapshots to one client and reads its commands, until either side ends.
     void client(int fd);
 
     Watch<status::Snapshot> snapshot_;
@@ -70,13 +72,17 @@ private:
     std::mutex wake_mutex_;
     std::shared_ptr<Wakeup> stop_wake_;
 
+    struct Client {
+        Fd fd;  // closed once its thread is joined
+        std::thread thread;
+        std::atomic<bool> done{false};
+    };
+
     std::filesystem::path path_;
-    int listen_fd_ = -1, quit_fd_ = -1;
-    std::thread acceptor_;
     std::mutex clients_mutex_;
-    std::vector<std::thread> clients_;
-    std::vector<int> client_fds_;
+    std::vector<std::unique_ptr<Client>> clients_;
     bool quitting_ = false;
+    std::unique_ptr<Acceptor> acceptor_;
 };
 
 }  // namespace ld::server
