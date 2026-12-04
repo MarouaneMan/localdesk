@@ -182,6 +182,14 @@ gpu_enc *gpu_enc_open(gpu_ctx *g, uint32_t width, uint32_t height, const gpu_enc
     vui->colourPrimaries = NV_ENC_VUI_COLOR_PRIMARIES_BT709;
     vui->transferCharacteristics = NV_ENC_VUI_TRANSFER_CHARACTERISTIC_BT709;
     vui->colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+    if (!quality) {
+        // Low latency (phone): say in the stream that no frame is ever reordered and one
+        // reference is enough, so a decoder outputs each frame as soon as it's decoded. Without
+        // the bitstream restriction, a decoder may hold up to the level's DPB size first (Apple's
+        // VideoToolbox, behind Safari's WebCodecs, does). The TV stream keeps NVENC's defaults.
+        h->maxNumRefFrames = 1;
+        vui->bitstreamRestrictionFlag = 1;
+    }
 
     NV_ENC_INITIALIZE_PARAMS init = {0};
     init.version = NV_ENC_INITIALIZE_PARAMS_VER;
