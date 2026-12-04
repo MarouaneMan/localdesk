@@ -20,8 +20,7 @@ stream and the TV playlist.
 - Linux with **GNOME on Wayland** (screen and pointer go through GNOME's RemoteDesktop portal).
 - An **NVIDIA GPU** with the proprietary driver (capture is scaled in CUDA, encoded with NVENC).
 - Ubuntu 24.04 or newer for the `.deb`; any recent distribution to build from source.
-- On the phone: any iOS browser (tested on iPhone). Chromium-based browsers need `?transport=ws`
-  or a flag (see [Troubleshooting](#troubleshooting)).
+- On the phone: a recent browser that trusts the local CA (see Install). Tested on iPhone.
 
 ## Install
 
@@ -142,13 +141,13 @@ The tray talks to the server over `$XDG_RUNTIME_DIR/localdesk.sock` (0600): one 
 
 ## Troubleshooting
 
-- **Desktop Chrome/Brave: "TLS handshake failed (alert 46)"** in the server log. Chromium
-  accepts WebTransport certificates only from public roots. Enable
-  `chrome://flags/#webtransport-developer-mode` (or `brave://flags/...`) on that machine, or
-  open the page with `?transport=ws`.
-- **iPhone freezes after ~16 MiB on WebTransport.** WebKit never extends QUIC's connection
-  flow-control credit (WebKit bug 319818), so the page uses WebSocket on WebKit. That's
-  automatic; it only matters if you force `?transport=wt`.
+- **"TLS handshake failed (alert 46)"** in the server log: the browser doesn't trust the
+  certificate. Install `~/.config/localdesk/ca.crt` on that device (on desktop Chrome/Brave:
+  Settings → Privacy and security → Security → Manage certificates).
+- **Why iPhones use WebSocket:** WebKit's WebTransport never extends QUIC's connection
+  flow-control credit (WebKit bug 319818), so a session freezes after exactly 16 MiB in total
+  (~8 s at 16 Mbit/s). The page picks WebSocket on WebKit automatically; `?transport=wt` forces
+  WebTransport to check whether a new iOS version fixed it.
 - **The TV can't find the PC:** use the IP, or a router DNS name, not `<hostname>.local`.
 - **GNOME asks to share again:** the answer is stored as a restore token in
   `~/.local/state/localdesk/restore_token_remote` (`restore_token` with `--view-only`). Delete
