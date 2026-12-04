@@ -40,6 +40,9 @@ constexpr auto HANDSHAKE_TIMEOUT = std::chrono::seconds(10);
 constexpr size_t QUEUE = 16;
 // Largest message accepted from the client (control messages are a few bytes).
 constexpr size_t MAX_MESSAGE = 64 * 1024;
+// TLS record size: a frame's first record carries its headers and the start of its payload in
+// one buffer, the rest is written from the shared payload without a copy.
+constexpr size_t RECORD = 16384;
 // Pongs and close replies waiting to be written. A client that pings faster than it reads
 // would otherwise grow this without bound.
 constexpr size_t MAX_REPLIES = 16;
@@ -84,15 +87,16 @@ public:
     Controls controls() override { return controls_; }
 
     void send_frame(const proto::FrameHeader& header, const Bytes& payload, Clock::duration hold) override {
+        // One binary message: WebSocket header, frame header, payload.
         auto h = header.encode();
-        // One message = header + payload (copies the compressed frame once).
-        std::vector<uint8_t> msg;
-        msg.reserve(14 + h.size() + payload->size());
-        frame_header(msg, 0x2, h.size() + payload->size());
-        msg.insert(msg.end(), h.begin(), h.end());
-        msg.insert(msg.end(), payload->begin(), payload->end());
+        Out o{.hold = hold, .body = payload};
+        o.head.reserve(RECORD);
+        frame_header(o.head, 0x2, h.size() + payload->size());
+        o.head.insert(o.head.end(), h.begin(), h.end());
+        o.body_off = std::min(payload->size(), RECORD - o.head.size());
+        o.head.insert(o.head.end(), payload->begin(), payload->begin() + ptrdiff_t(o.body_off));
         if (dead_) fail("WebSocket closed");
-        switch (frames_.push_for({hold, std::move(msg)}, STALLED)) {
+        switch (frames_.push_for(std::move(o), STALLED)) {
             case PushResult::Ok: wake_.notify(); return;
             case PushResult::Closed: fail("WebSocket closed");
             case PushResult::Timeout:
@@ -102,9 +106,24 @@ public:
     }
 
 private:
+    // Bytes to write: `head`, then body[body_off..].
     struct Out {
-        Clock::duration hold;
-        std::vector<uint8_t> msg;
+        Clock::duration hold{};
+        std::vector<uint8_t> head;
+        Bytes body;
+        size_t body_off = 0;
+        size_t head_off = 0;  // written so far
+
+        // The next bytes to write; empty once all is written.
+        std::span<const uint8_t> next() const {
+            if (head_off < head.size()) return std::span(head).subspan(head_off);
+            if (body && body_off < body->size()) return std::span(*body).subspan(body_off);
+            return {};
+        }
+        void advance(size_t n) {
+            if (head_off < head.size()) head_off += n;
+            else body_off += n;
+        }
     };
 
     // The I/O loop: until the client closes, an error, or the session is dropped.
@@ -122,8 +141,7 @@ private:
     void loop() {
         int fd = stream_->fd();
         SSL* ssl = stream_->ssl();
-        std::vector<uint8_t> out;  // bytes being written
-        size_t out_off = 0;
+        std::optional<Out> out;  // being written
         std::optional<Out> held;  // a frame waiting out its `hold`
         Clock::time_point held_until{};
         bool closing = false;  // close frame queued: end once it's out
@@ -132,12 +150,10 @@ private:
         uint8_t buf[16384];
 
         for (;;) {
-            // Refill the output buffer: control replies first, then queued frames.
-            if (out_off == out.size()) {
-                out.clear();
-                out_off = 0;
+            // Refill: control replies first, then queued frames.
+            if (!out) {
                 if (!replies_.empty()) {
-                    out = std::move(replies_.front());
+                    out = Out{.head = std::move(replies_.front())};
                     replies_.pop_front();
                 } else if (closing) {
                     return;
@@ -148,30 +164,39 @@ private:
                             held_until = Clock::now() + held->hold;
                         } else if (frames_.finished()) {
                             // The session was dropped: say goodbye (best effort) and stop.
-                            frame_header(out, 0x8, 0);
+                            out.emplace();
+                            frame_header(out->head, 0x8, 0);
                             closing = true;
                         }
                     }
                     if (held && Clock::now() >= held_until) {
-                        out = std::move(held->msg);
+                        out = std::move(held);
                         held.reset();
                     }
                 }
             }
 
             // Write as much as the socket takes.
-            while (out_off < out.size()) {
+            // A retry after WANT_WRITE passes the same bytes again, as OpenSSL requires.
+            bool written = false;  // an Out finished: refill before reading
+            while (out) {
+                auto next = out->next();
+                if (next.empty()) {
+                    out.reset();
+                    written = true;
+                    break;
+                }
                 ERR_clear_error();
-                int n = SSL_write(ssl, out.data() + out_off, int(out.size() - out_off));
+                int n = SSL_write(ssl, next.data(), int(next.size()));
                 if (n > 0) {
-                    out_off += size_t(n);
+                    out->advance(size_t(n));
                     continue;
                 }
                 int e = SSL_get_error(ssl, n);
                 if (e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ) break;  // we always poll for reading
                 fail(e == SSL_ERROR_SYSCALL ? std::format("write: {}", std::strerror(errno)) : "write: " + tls::errors());
             }
-            if (out_off == out.size() && !out.empty()) continue;  // refill right away
+            if (written) continue;
 
             // Read what's there.
             for (;;) {
@@ -194,10 +219,10 @@ private:
                 if (e == SSL_ERROR_ZERO_RETURN || (e == SSL_ERROR_SYSCALL && errno == 0)) fail("closed by the client");
                 fail(e == SSL_ERROR_SYSCALL ? std::format("read: {}", std::strerror(errno)) : "read: " + tls::errors());
             }
-            if (!replies_.empty() && out_off == out.size()) continue;
+            if (!replies_.empty() && !out) continue;
 
             pollfd p[2] = {{fd, POLLIN, 0}, {wake_.get(), POLLIN, 0}};
-            if (out_off < out.size() || want_write_for_read) p[0].events |= POLLOUT;
+            if (out || want_write_for_read) p[0].events |= POLLOUT;
             int timeout = -1;
             if (held) {
                 auto left = std::chrono::ceil<std::chrono::milliseconds>(held_until - Clock::now()).count();
