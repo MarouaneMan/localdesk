@@ -20,7 +20,8 @@ stream and the TV playlist.
 - Linux with **GNOME on Wayland** (screen and pointer go through GNOME's RemoteDesktop portal).
 - An **NVIDIA GPU** with the proprietary driver (capture is scaled in CUDA, encoded with NVENC).
 - Ubuntu 24.04 or newer for the `.deb`; any recent distribution to build from source.
-- On the phone: a recent browser with WebCodecs (any iOS browser, Chrome on Android).
+- On the phone: any iOS browser (tested on iPhone). Chromium-based browsers need `?transport=ws`
+  or a flag (see [Troubleshooting](#troubleshooting)).
 
 ## Install
 
