@@ -59,8 +59,8 @@ struct Stats {
 
 }  // namespace
 
-Hls::Hls(gpu::Gpu gpu, std::shared_ptr<Status> status, HlsConfig cfg)
-    : gpu_(std::move(gpu)), status_(std::move(status)), cfg_(cfg), playlist_(LISTED, SEGMENT_SECS), last_request_(Clock::now()) {}
+Hls::Hls(gpu::Gpu gpu, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg)
+    : gpu_(std::move(gpu)), frames_(std::move(frames)), status_(std::move(status)), cfg_(cfg), playlist_(LISTED, SEGMENT_SECS), last_request_(Clock::now()) {}
 
 Hls::~Hls() { shutdown(); }
 
@@ -242,6 +242,10 @@ void Hls::run_pipeline(const std::atomic<bool>& stop) {
     };
     uint64_t next = 0;  // frame index on the fps grid
     Stats stats;
+    const int64_t tick = int64_t(hls::CLOCK) / int64_t(fps);
+    std::optional<int64_t> last_pts;
+    uint64_t last_seq = 0;
+    int64_t lag = 0;  // how far the last new picture's capture was behind its tick
     while (!stop) {
         auto due = start + std::chrono::nanoseconds(next * 1'000'000'000 / fps);
         if (due > Clock::now()) std::this_thread::sleep_until(due);
@@ -260,10 +264,22 @@ void Hls::run_pipeline(const std::atomic<bool>& stop) {
         // An IDR in the first frame of each segment-long window of the grid (also when that exact
         // slot was skipped).
         bool key = stats.frames == 0 || idx / gop != stats.last_idx / gop;
+        // A new picture is stamped with when it was captured, like the audio, not with this tick:
+        // the newest slot can be up to a couple of frames old, which put the picture behind
+        // the sound by a varying number of frames. A repeat (still screen) keeps the last lag.
+        int64_t tick_pts = int64_t(idx * uint64_t(hls::CLOCK) / fps);
+        int64_t pts = tick_pts - lag;
+        if (auto info = frames_->get(); info && info->seq == frame->seq() && frame->seq() != last_seq) {
+            pts = since_start(info->captured_at).count() * hls::CLOCK / 1'000'000;
+            lag = tick_pts - pts;
+        }
+        // Strictly increasing, at least half a frame apart.
+        if (last_pts) pts = std::max(pts, *last_pts + tick / 2);
+        last_pts = pts;
+        last_seq = frame->seq();
         auto packet = encoder.encode(*frame, key);
         frame.reset();
         stats.frame(idx, packet.data->size(), packet.encode_ms);
-        int64_t pts = int64_t(idx * uint64_t(hls::CLOCK) / fps);
         if (auto seg = segmenter.video(pts, packet.keyframe, *packet.data)) {
             uint64_t seq;
             {

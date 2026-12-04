@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
             log::info(TARGET, "TV stream off: it needs --source screen");
         } else if (a.hls_port != 0) {
             tv = std::make_shared<server::Hls>(
-                capture->gpu(), status, server::HlsConfig{a.hls_port, a.hls_fps, a.hls_cq, a.hls_max_bitrate, a.hls_audio_bitrate});
+                capture->gpu(), capture->frames(), status, server::HlsConfig{a.hls_port, a.hls_fps, a.hls_cq, a.hls_max_bitrate, a.hls_audio_bitrate});
             tv->bind();
             log::info(TARGET, "TV: {} (starts when a player opens it)", tv->url());
             status->set_tv(tv->url());

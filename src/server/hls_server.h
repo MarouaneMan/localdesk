@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "common/fd.h"
+#include "capture/capture.h"
 #include "gpu/gpu.hpp"
 #include "hls/hls.h"
 #include "server/status.h"
@@ -39,7 +40,8 @@ struct HlsConfig {
 
 class Hls : public std::enable_shared_from_this<Hls> {
 public:
-    Hls(gpu::Gpu gpu, std::shared_ptr<Status> status, HlsConfig cfg);
+    // `frames` says when each captured frame arrived, for the video timestamps.
+    Hls(gpu::Gpu gpu, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg);
     ~Hls();
 
     // Binds the HTTP port and serves (and stops idle pipelines) until shutdown().
@@ -65,6 +67,7 @@ private:
     static void stop_pipeline(std::unique_ptr<Pipeline> p);
 
     gpu::Gpu gpu_;
+    capture::Frames frames_;
     std::shared_ptr<Status> status_;
     HlsConfig cfg_;
 
