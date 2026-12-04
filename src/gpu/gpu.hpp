@@ -33,9 +33,13 @@ inline constexpr uint32_t DRM_FORMAT_ARGB8888 = fourcc('A', 'R', '2', '4');
 
 using Dmabuf = gpu_dmabuf;
 
+// Owns the context; shared by the Importer, Gpu handles and Frames, closed with the last.
 struct Inner {
-    gpu_ctx* ctx;
+    explicit Inner(gpu_ctx* c) : ctx(c) {}
     ~Inner() { gpu_close(ctx); }
+    Inner(const Inner&) = delete;
+    Inner& operator=(const Inner&) = delete;
+    gpu_ctx* ctx;
 };
 
 class Gpu;

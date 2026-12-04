@@ -87,6 +87,11 @@ void run(const AudioChunks& out, const std::shared_ptr<QuitSignal>& quit, const 
         quit->source = nullptr;
     }};
 
+    // Declared before the stream so they outlive it: destroying a stream still listened to
+    // calls back into them.
+    State st;
+    spa_hook listener{};
+
     pw_stream* stream = pw_stream_new(
         core, "localdesk-audio",
         pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Music",
@@ -96,7 +101,6 @@ void run(const AudioChunks& out, const std::shared_ptr<QuitSignal>& quit, const 
     if (!stream) fail("pw_stream_new failed");
     Defer free_stream{[&] { pw_stream_destroy(stream); }};
 
-    State st;
     st.stream = stream;
     st.loop = loop;
     st.out = out;
@@ -107,8 +111,9 @@ void run(const AudioChunks& out, const std::shared_ptr<QuitSignal>& quit, const 
     };
     events.param_changed = on_param_changed;
     events.process = on_process;
-    spa_hook listener{};
     pw_stream_add_listener(stream, &listener, &events, &st);
+    // Removed before the stream is destroyed, on every way out (throws included).
+    Defer remove_listener{[&] { spa_hook_remove(&listener); }};
 
     uint8_t buf[1024];
     const spa_pod* pod = ld_audio_format(buf, sizeof buf, SAMPLE_RATE);
@@ -119,7 +124,6 @@ void run(const AudioChunks& out, const std::shared_ptr<QuitSignal>& quit, const 
     ready();
     pw_main_loop_run(loop);
     pw_stream_disconnect(stream);
-    spa_hook_remove(&listener);
 }
 
 }  // namespace

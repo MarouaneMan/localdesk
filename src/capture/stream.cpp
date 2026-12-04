@@ -192,13 +192,17 @@ void run_stream(const StreamSetup& setup) {
         setup.quit->source = nullptr;
     }};
 
+    // Declared before the stream so they outlive it: destroying a stream still listened to
+    // calls back into them.
+    State st;
+    spa_hook listener{};
+
     pw_stream* stream = pw_stream_new(core, "localdesk-capture",
                                       pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture",
                                                         PW_KEY_MEDIA_ROLE, "Screen", nullptr));
     if (!stream) fail("pw_stream_new failed");
     Defer free_stream{[&] { pw_stream_destroy(stream); }};
 
-    State st;
     st.importer = &importer;
     st.stream = stream;
     st.loop = loop;
@@ -211,8 +215,9 @@ void run_stream(const StreamSetup& setup) {
     events.param_changed = on_param_changed;
     events.remove_buffer = on_remove_buffer;
     events.process = on_process;
-    spa_hook listener{};
     pw_stream_add_listener(stream, &listener, &events, &st);
+    // Removed before the stream is destroyed, on every way out (throws included).
+    Defer remove_listener{[&] { spa_hook_remove(&listener); }};
 
     std::vector<std::vector<uint8_t>> bufs;
     std::vector<const spa_pod*> params;
@@ -230,7 +235,6 @@ void run_stream(const StreamSetup& setup) {
     setup.ready(importer.gpu());
     pw_main_loop_run(loop);
     pw_stream_disconnect(stream);
-    spa_hook_remove(&listener);
     if (st.error) std::rethrow_exception(st.error);
 }
 

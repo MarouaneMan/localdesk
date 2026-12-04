@@ -558,8 +558,10 @@ void gpu_close(gpu_ctx *g) {
 }
 
 void gpu_size(gpu_ctx *g, uint32_t *width, uint32_t *height) {
+    pthread_mutex_lock(&g->mu); // a native-size stream recreates the slots on a resize
     *width = g->slot_w;
     *height = g->slot_h;
+    pthread_mutex_unlock(&g->mu);
 }
 
 // For enc.c: the CUDA context and a locked slot's CUarray.
