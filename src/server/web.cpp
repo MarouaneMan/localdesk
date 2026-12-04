@@ -46,8 +46,10 @@ void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
     };
     try {
         s.accept();
+    } catch (const Timeout&) {
+        return;
     } catch (const std::exception& e) {
-        if (std::string_view(e.what()).find("timed out") == std::string_view::npos) untrusted(e.what());
+        untrusted(e.what());
         return;
     }
     tls::set_timeouts(fd, ms(IDLE_TIMEOUT), ms(HANDSHAKE_TIMEOUT));
@@ -58,8 +60,12 @@ void connection(Fd owned, SockAddr addr, tls::Ctx ctx) {
             std::optional<http::Request> req;
             try {
                 req = http::read_request(r);
+            } catch (const Timeout&) {
+                return;  // idle keep-alive
+            } catch (const http::BadRequest& e) {
+                log::debug(TARGET, "web: {} remote={}", e.what(), addr.to_string());
+                return;
             } catch (const std::exception& e) {
-                if (std::string_view(e.what()) == "timed out") return;  // idle keep-alive
                 if (first) untrusted(e.what());
                 else log::debug(TARGET, "web: {} remote={}", e.what(), addr.to_string());
                 return;

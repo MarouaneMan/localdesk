@@ -30,7 +30,7 @@ std::string errors();
 class Stream {
 public:
     virtual ~Stream() = default;
-    // Bytes read; 0 at end of stream. Throws on errors (a timeout too).
+    // Bytes read; 0 at end of stream. Throws on errors, Timeout on a timeout.
     virtual size_t read(std::span<uint8_t> buf) = 0;
     virtual void write_all(std::span<const uint8_t> buf) = 0;
     void write_all(std::string_view s) { write_all({reinterpret_cast<const uint8_t*>(s.data()), s.size()}); }

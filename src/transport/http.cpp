@@ -66,7 +66,7 @@ std::string Reader::read_line() {
             return rest;
         }
         buf_.append(reinterpret_cast<char*>(tmp), n);
-        if (buf_.size() - pos_ > MAX_HEAD) fail("request head too large");
+        if (buf_.size() - pos_ > MAX_HEAD) throw BadRequest("request head too large");
     }
 }
 
@@ -76,7 +76,7 @@ std::optional<Request> read_request(Reader& r) {
     for (;;) {
         std::string line = r.read_line();
         total += line.size();
-        if (total > MAX_HEAD) fail("request head too large");
+        if (total > MAX_HEAD) throw BadRequest("request head too large");
         if (line.empty()) {
             if (req.method.empty()) return std::nullopt;
             fail("connection closed mid-request");
@@ -86,7 +86,7 @@ std::optional<Request> read_request(Reader& r) {
         if (req.method.empty()) {
             auto sp = text.find(' ');
             req.method = std::string(text.substr(0, sp));
-            if (sp == std::string_view::npos) fail("request line without a path");
+            if (sp == std::string_view::npos) throw BadRequest("request line without a path");
             auto rest = text.substr(sp + 1);
             req.path = std::string(rest.substr(0, rest.find(' ')));
         } else if (text.empty()) {
@@ -102,7 +102,7 @@ std::optional<Request> read_request(Reader& r) {
             // Nothing here takes a body. Refusing one keeps its bytes from being read as the next
             // request on a keep-alive connection.
             else if (iequals(name, "transfer-encoding") || (iequals(name, "content-length") && value != "0")) {
-                fail("request with a body");
+                throw BadRequest("request with a body");
             }
         }
     }

@@ -18,6 +18,11 @@ struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// A socket read or write that hit its timeout.
+struct Timeout : Error {
+    using Error::Error;
+};
+
 [[noreturn]] void fail(const std::string& msg);
 // errno as text: "msg: strerror(errno)".
 [[noreturn]] void fail_errno(const std::string& msg);

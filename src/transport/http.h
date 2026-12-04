@@ -8,9 +8,15 @@
 #include <string>
 #include <utility>
 
+#include "common/util.h"
 #include "transport/tls.h"
 
 namespace ld::http {
+
+// The client sent something we don't accept (too large, malformed, with a body).
+struct BadRequest : Error {
+    using Error::Error;
+};
 
 struct Request {
     std::string method, path;
@@ -36,7 +42,8 @@ private:
     size_t pos_ = 0;
 };
 
-// Reads one request head; nullopt if the connection closed before one started.
+// Reads one request head; nullopt if the connection closed before one started. Throws
+// BadRequest for what we refuse, and the stream's errors.
 std::optional<Request> read_request(Reader& r);
 
 // Answers a GET or HEAD with `body` (or the part of it a Range asks for). `extra` is more header

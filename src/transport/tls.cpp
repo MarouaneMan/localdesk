@@ -64,7 +64,7 @@ size_t TcpStream::read(std::span<uint8_t> buf) {
         ssize_t n = ::recv(fd_.get(), buf.data(), buf.size(), 0);
         if (n >= 0) return size_t(n);
         if (errno == EINTR) continue;
-        if (errno == EAGAIN) fail("timed out");
+        if (errno == EAGAIN) throw Timeout("timed out");
         fail_errno("read");
     }
 }
@@ -74,7 +74,7 @@ void TcpStream::write_all(std::span<const uint8_t> buf) {
         ssize_t n = ::send(fd_.get(), buf.data(), buf.size(), MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR) continue;
-            if (errno == EAGAIN) fail("write timed out");
+            if (errno == EAGAIN) throw Timeout("write timed out");
             fail_errno("write");
         }
         buf = buf.subspan(size_t(n));
@@ -93,7 +93,7 @@ void TlsStream::accept() {
     int r = SSL_accept(ssl_);
     if (r != 1) {
         int e = SSL_get_error(ssl_, r);
-        if (e == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK)) fail("handshake timed out");
+        if (e == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK)) throw Timeout("handshake timed out");
         if (e == SSL_ERROR_SYSCALL) fail(errno ? std::string("TLS handshake: ") + std::strerror(errno) : "TLS handshake: connection closed");
         fail("TLS handshake: " + errors());
     }
@@ -106,7 +106,7 @@ size_t TlsStream::read(std::span<uint8_t> buf) {
     int e = SSL_get_error(ssl_, n);
     if (e == SSL_ERROR_ZERO_RETURN) return 0;
     if (e == SSL_ERROR_SYSCALL) {
-        if (errno == EAGAIN || errno == EWOULDBLOCK) fail("timed out");
+        if (errno == EAGAIN || errno == EWOULDBLOCK) throw Timeout("timed out");
         if (errno == 0) return 0;  // closed without close_notify
         fail_errno("TLS read");
     }
@@ -119,7 +119,7 @@ void TlsStream::write_all(std::span<const uint8_t> buf) {
         int n = SSL_write(ssl_, buf.data(), int(buf.size()));
         if (n <= 0) {
             int e = SSL_get_error(ssl_, n);
-            if (e == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK)) fail("TLS write timed out");
+            if (e == SSL_ERROR_SYSCALL && (errno == EAGAIN || errno == EWOULDBLOCK)) throw Timeout("TLS write timed out");
             if (e == SSL_ERROR_SYSCALL) fail_errno("TLS write");
             fail("TLS write: " + errors());
         }

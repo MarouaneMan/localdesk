@@ -156,8 +156,10 @@ void Hls::connection(Fd fd, SockAddr addr) {
                 }
             }
         }
+    } catch (const Timeout&) {
+        // idle keep-alive
     } catch (const std::exception& e) {
-        if (std::string_view(e.what()) != "timed out") log::debug(TARGET, "tv: {} remote={}", e.what(), addr.to_string());
+        log::debug(TARGET, "tv: {} remote={}", e.what(), addr.to_string());
     }
 }
 
