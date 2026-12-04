@@ -124,3 +124,21 @@ TEST(h264_split) {
     CHECK(!f[1].key);
     CHECK_EQ(f[0].data.size() + f[1].data.size(), b.size());
 }
+
+TEST(control_log_round_trip) {
+    ControlMsg m;
+    m.type = ControlMsg::Type::Log;
+    m.text = "decoder fell behind";
+    auto b = m.encode();
+    CHECK(!ControlMsg::decode(std::span(b).first(b.size() - 1)));  // incomplete
+    auto d = ControlMsg::decode(b);
+    CHECK(d && d->first == m && d->second == b.size());
+    std::vector<uint8_t> big{0x05, 0xff, 0xff};
+    bool threw = false;
+    try {
+        ControlMsg::decode(big);
+    } catch (const DecodeError&) {
+        threw = true;
+    }
+    CHECK(threw);
+}

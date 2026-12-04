@@ -39,6 +39,18 @@ export const CONTROL_REQUEST_KEYFRAME = 0x01;
 export const CONTROL_CLICK = 0x02;
 export const CONTROL_MOVE = 0x03;
 export const CONTROL_SUSPEND = 0x04;
+export const CONTROL_LOG = 0x05;
+
+/** A line of the page's log, printed by the server (max 1000 bytes of UTF-8). */
+export function encodeLog(text: string): Uint8Array<ArrayBuffer> {
+  let utf8 = new TextEncoder().encode(text);
+  if (utf8.length > 1000) utf8 = utf8.slice(0, 1000);
+  const b = new Uint8Array(3 + utf8.length);
+  new DataView(b.buffer).setUint16(1, utf8.length);
+  b[0] = CONTROL_LOG;
+  b.set(utf8, 3);
+  return b;
+}
 
 export function encodeSuspend(): Uint8Array<ArrayBuffer> {
   return new Uint8Array([CONTROL_SUSPEND]);

@@ -8,6 +8,7 @@ namespace {
 constexpr uint8_t FLAG_KEYFRAME = 1 << 0;
 constexpr size_t CLICK_LEN = 6;  // type, button (0 left, 1 right), x u16, y u16
 constexpr size_t MOVE_LEN = 5;   // type, x u16, y u16
+constexpr size_t MAX_LOG = 1000;  // bytes of one log line
 
 void put32(uint8_t* p, uint32_t v) {
     for (int i = 0; i < 4; i++) p[i] = uint8_t(v >> (24 - 8 * i));
@@ -48,6 +49,12 @@ std::vector<uint8_t> ControlMsg::encode() const {
             return {uint8_t(Type::Click), uint8_t(button), uint8_t(x >> 8), uint8_t(x), uint8_t(y >> 8), uint8_t(y)};
         case Type::Move:
             return {uint8_t(Type::Move), uint8_t(x >> 8), uint8_t(x), uint8_t(y >> 8), uint8_t(y)};
+        case Type::Log: {
+            size_t n = std::min<size_t>(text.size(), MAX_LOG);
+            std::vector<uint8_t> b{uint8_t(Type::Log), uint8_t(n >> 8), uint8_t(n)};
+            b.insert(b.end(), text.begin(), text.begin() + ptrdiff_t(n));
+            return b;
+        }
         default:
             return {uint8_t(type)};
     }
@@ -77,6 +84,15 @@ std::optional<std::pair<ControlMsg, size_t>> ControlMsg::decode(std::span<const 
         case uint8_t(Type::Suspend):
             m.type = Type::Suspend;
             return std::pair{m, size_t(1)};
+        case uint8_t(Type::Log): {
+            if (b.size() < 3) return std::nullopt;
+            size_t n = get16(&b[1]);
+            if (n > MAX_LOG) throw DecodeError(std::format("log line of {} bytes", n));
+            if (b.size() < 3 + n) return std::nullopt;
+            m.type = Type::Log;
+            m.text.assign(b.begin() + 3, b.begin() + 3 + ptrdiff_t(n));
+            return std::pair{m, 3 + n};
+        }
         default:
             throw UnknownControlMsg(b[0]);
     }

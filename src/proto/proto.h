@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -60,10 +61,13 @@ struct ControlMsg {
         Move = 0x03,
         // Suspend the PC (the client asked the user to confirm).
         Suspend = 0x04,
+        // A line of the page's log, for the server's log: u16 length, then UTF-8.
+        Log = 0x05,
     };
     Type type = Type::RequestKeyframe;
     Button button = Button::Left;
     uint16_t x = 0, y = 0;
+    std::string text;  // Log
 
     std::vector<uint8_t> encode() const;
     // One message from the start of `b` and the bytes it used, or nullopt if `b` doesn't hold a

@@ -65,6 +65,13 @@ void stream_session(transport::Session& session, Source& source, const Options& 
                 case proto::ControlMsg::Type::Move:
                     if (opts.input) opts.input->move_to(unit(msg->x), unit(msg->y));
                     break;
+                case proto::ControlMsg::Type::Log: {
+                    // Client text: control characters out, so it can't fake log lines.
+                    std::string line = msg->text;
+                    for (char& ch : line) if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) ch = ' ';
+                    log::info(TARGET, "page remote={}: {}", remote, line);
+                    break;
+                }
                 case proto::ControlMsg::Type::Suspend:
                     if (opts.input) {
                         log::info(TARGET, "client asked to suspend the PC remote={}", remote);

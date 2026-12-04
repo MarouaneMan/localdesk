@@ -57,6 +57,11 @@ export class Decoder {
     }
   }
 
+  /** Chunks waiting in the decoder. */
+  get queued(): number {
+    return this.dec && this.dec.state === "configured" ? this.dec.decodeQueueSize : 0;
+  }
+
   close(): void {
     if (this.dec && this.dec.state !== "closed") this.dec.close();
     this.dec = null;

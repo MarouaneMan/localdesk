@@ -1,6 +1,6 @@
 import { chooseTransport, connect, errorText, type Conn, type Frame } from "./connection";
 import { Decoder } from "./decoder";
-import { encodeClick, encodeMove, encodeRequestKeyframe, encodeSuspend } from "./protocol";
+import { encodeClick, encodeLog, encodeMove, encodeRequestKeyframe, encodeSuspend } from "./protocol";
 import { JitterBuffer, type JitterCounters } from "./jitter";
 import { Renderer } from "./renderer";
 import { Stats, type Snapshot } from "./stats";
@@ -42,6 +42,28 @@ $("toggle").addEventListener("click", () => {
 function log(msg: string): void {
   const line = `${new Date().toLocaleTimeString()} ${msg}\n`;
   logEl.textContent = (line + (logEl.textContent ?? "")).slice(0, 5000);
+  sendLog(msg);
+}
+
+// Every log line also goes to the server's log, so problems on the phone can be read on the
+// PC. Lines logged while disconnected wait (the last 50) and go out on the next connection.
+const unsent: string[] = [];
+function sendLog(msg: string): void {
+  if (current) return current.send(encodeLog(msg));
+  unsent.push(`(while disconnected, ${new Date().toLocaleTimeString()}) ${msg}`);
+  if (unsent.length > 50) unsent.shift();
+}
+
+// Longest time the main thread didn't run a 50 ms timer, i.e. was busy (decode callbacks,
+// drawing, touch handling). Reset by each stats line.
+let stallMaxMs = 0;
+{
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    stallMaxMs = Math.max(stallMaxMs, now - last - 50);
+    last = now;
+  }, 50);
 }
 // Brave on iOS injects a wallet script whose errors aren't ours.
 const isForeign = (msg: string) => msg.includes("ethereum");
@@ -183,12 +205,30 @@ async function session(): Promise<void> {
     },
   });
 
-  const timer = setInterval(async () => render(stats.snapshot(), jitter.counters, await conn.rttMs()), 1000);
+  let tick = 0;
+  const timer = setInterval(async () => {
+    const s = stats.snapshot();
+    const c = jitter.counters;
+    const rtt = await conn.rttMs();
+    render(s, c, rtt);
+    // A stats line to the server every 2 s.
+    if (++tick % 2) return;
+    const f = (n: number) => n.toFixed(0);
+    sendLog(
+      `stats: seq ${s.lastSeq} recv ${f(s.fps)} fps ${s.mbps.toFixed(1)} Mbit/s, drawn ${f(s.decodedFps)} fps, ` +
+        `delay max ${f(s.delayMaxMs)} ms, wait max ${f(s.waitMaxMs)} ms, shown max ${f(s.latencyMaxMs)} ms, ` +
+        `decoder queue ${decoder.queued}, main thread stall max ${f(stallMaxMs)} ms, ` +
+        `missing ${s.missing} late ${c.late} broken ${c.broken} gaps ${c.gaps} keyframe requests ${c.keyframeRequests}` +
+        (rtt ? `, rtt ${f(rtt)} ms` : ""),
+    );
+    stallMaxMs = 0;
+  }, 1000);
   try {
     conn.ready.then(
       () => {
         status.textContent = `connected (${conn.kind})`;
-        log(`connected (${conn.kind})`);
+        for (const line of unsent.splice(0)) conn.send(encodeLog(line));
+        log(`connected (${conn.kind}), ${navigator.userAgent}`);
       },
       () => {}, // the failure is reported by receive() below
     );
