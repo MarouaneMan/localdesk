@@ -122,9 +122,13 @@ int main(int argc, char** argv) {
                 log::info(TARGET, "{} while starting: exiting", sig == SIGINT ? "ctrl+c" : "SIGTERM");
                 std::_Exit(128 + sig);
             }
-            log::info(TARGET, "{}: shutting down", sig == SIGINT ? "ctrl+c" : "SIGTERM");
+            log::info(TARGET, "{}: shutting down (again to force)", sig == SIGINT ? "ctrl+c" : "SIGTERM");
             g_signal = true;
             main_wake->notify();
+            // A second signal exits at once, in case the clean shutdown hangs.
+            sigwait(&sigs, &sig);
+            log::warn(TARGET, "second {}: exiting without cleaning up", sig == SIGINT ? "ctrl+c" : "SIGTERM");
+            std::_Exit(128 + sig);
         }).detach();
 
         // First, so a second instance fails before the screen-share dialog.
