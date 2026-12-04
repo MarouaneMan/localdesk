@@ -1,0 +1,1 @@
+option('cuda-toolkit', type: 'string', value: '/usr/local/cuda', description: 'CUDA toolkit (for its headers)')

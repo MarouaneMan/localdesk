@@ -1,4 +1,6 @@
+build/
 target/
+build-*/
 node_modules/
 web/dist/
 *.h264

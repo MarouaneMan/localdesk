@@ -1,20 +1,29 @@
 # LocalDesk
 
-Rust streaming server + browser client over WebTransport, plus an HLS stream with audio for TVs.
+C++ streaming server + browser client over WebTransport, plus an HLS stream with audio for TVs.
 
 ```
-crates/proto       wire format (frame header, control messages), shared with web/src/protocol.ts
-crates/transport   WebTransport (udp) + WebSocket (tcp) server on one port: frames out, control messages in
-crates/server      the `localdesk` binary: CLI, frame sources (live screen, H.264 file loop or fake frames), send loop
-crates/h264        Annex B splitter
-crates/capture     screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA;
+src/proto          wire format (frame header, control messages), shared with web/src/protocol.ts
+src/transport      WebTransport (udp, ngtcp2 + own HTTP/3 layer) + WebSocket (tcp, OpenSSL) server on one
+                   port: frames out, control messages in
+src/server         the `localdesk` binary: CLI, frame sources (live screen, H.264 file loop or fake frames),
+                   send loop, page server, status socket, TV stream
+src/h264           Annex B splitter
+src/capture        screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA;
                    audio: PipeWire capture of the default output's monitor
-crates/tray        `localdesk-tray`: top-bar icon (StatusNotifierItem) + GTK4 status/log window
-crates/hls         TV stream pieces: AAC (bundled FDK), audio timeline, MPEG-TS muxer, segments + playlist
-crates/gpu         C library (EGL, GL, CUDA driver API, NVENC) behind a small Rust wrapper
+src/tray           `localdesk-tray`: top-bar icon (StatusNotifierItem + dbusmenu over GDBus) + GTK4 window
+src/hls            TV stream pieces: AAC (libfdk-aac), audio timeline, MPEG-TS muxer, segments + playlist
+src/gpu            C library (EGL, GL, CUDA driver API, NVENC) behind a small C++ wrapper
+src/common         logging, threads plumbing (Channel, Watch, Wakeup), files, sockets
+tools/             development tools (capture, encode, audio, HLS mux, H.264 split)
+tests/             unit tests
 web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
 scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/localdesk
 ```
+
+Threads, no async: each client has a thread for its send loop (WebSocket: plus one for its
+socket); WebTransport runs on one UDP thread; capture, TV stream, page server and status socket
+have their own. The tray runs everything on the GLib main loop.
 
 ## Install from a release (Ubuntu 24.04 or newer)
 
@@ -34,10 +43,13 @@ Then trust `~/.config/localdesk/ca.crt` on each phone (see Run below). Building 
 ## Build from source
 
 ```sh
+# C++23 (g++ 14 or newer), Meson.
 # libffmpeg-nvenc-dev: nvEncodeAPI.h (libnvidia-encode.so.1 itself comes with the driver)
-# libgtk-4-dev: the tray's window (build only)
-sudo apt install libpipewire-0.3-dev libspa-0.2-dev clang libclang-dev pkg-config libegl-dev \
-    libffmpeg-nvenc-dev libgtk-4-dev
+# libngtcp2-*, libnghttp3-dev: QUIC (WebTransport); nghttp3 only for its QPACK decoder
+sudo apt install g++ meson ninja-build pkg-config python3 \
+    libpipewire-0.3-dev libspa-0.2-dev libegl-dev libffmpeg-nvenc-dev libgtk-4-dev \
+    libwayland-dev wayland-protocols libssl-dev libngtcp2-dev libngtcp2-crypto-ossl-dev \
+    libnghttp3-dev libfdk-aac-dev nlohmann-json3-dev libcli11-dev
 ```
 
 Plus the CUDA toolkit for the headers (and nvcc, later). Only the toolkit, not the
@@ -46,34 +58,40 @@ Plus the CUDA toolkit for the headers (and nvcc, later). Only the toolkit, not t
 ```sh
 wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
 sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt update
-sudo apt install cuda-toolkit-13-4     # build.rs looks in /usr/local/cuda, or $CUDA_PATH
+sudo apt install cuda-toolkit-13-4     # headers from /usr/local/cuda, or meson setup -Dcuda-toolkit=...
+```
+
+```sh
+meson setup build        # once
+meson compile -C build   # everything: localdesk, localdesk-tray, tools, tests
+meson test -C build      # unit tests
+sudo meson install -C build   # localdesk and localdesk-tray in /usr/local/bin
 ```
 
 ## Run
 
 ```sh
 scripts/make-cert.sh                       # once: CA + cert for <hostname>.local in ~/.config/localdesk
-cargo install --path crates/server --locked   # installs `localdesk` in ~/.cargo/bin
+meson compile -C build && sudo meson install -C build   # installs `localdesk` in /usr/local/bin
 localdesk                                  # streams the screen
 ```
 
 `localdesk` serves the page itself on `https://<hostname>.local:8443` (and prints the URL);
 the stream goes over udp/tcp 4433. Open it on a device that trusts
 `~/.config/localdesk/ca.crt`. The page reconnects when the server restarts. The `stats`
-button toggles the stats panel. Rerun the `cargo install` line to update the binary.
+button toggles the stats panel. Rerun the install line to update the binary.
 
 The page is built into the binary: building runs `npm ci` (first time) and `npm run build`
 in `web/` when something there changed, so it needs Node.js and npm.
 
-Working on it: `cargo run -p server -- [options]` runs the same binary from the repo.
+Working on it: `build/localdesk [options]` runs the binary from the build directory.
 `cd web && npm run dev` serves the client on `https://<hostname>.local:8444` and reloads the
 page on every save; the server keeps running as usual (`--web-port 0` turns its own page off).
 
 ## Top bar (`localdesk-tray`)
 
 ```sh
-cargo install --path crates/tray --locked   # next to localdesk in ~/.cargo/bin
-localdesk-tray                              # or LocalDesk in Activities; --start starts the server too
+localdesk-tray      # installed next to localdesk; or LocalDesk in Activities; --start starts the server too
 ```
 
 An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts and stops
@@ -98,11 +116,11 @@ An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts
   "Start at login" writes the same entry to `~/.config/autostart/`.
 
 The images are generated, with made-up data: `localdesk-tray --screenshot docs/tray-window.png`
-renders the window, and `cargo test -p tray dump -- --ignored` writes the icons (as PPM, to
+renders the window, and `build/tests manual_dump_icons` writes the icons (as PPM, to
 `/tmp/localdesk-icons`).
 
 The tray learns the state from the server's status socket, `$XDG_RUNTIME_DIR/localdesk.sock`
-(0600): one JSON line (`proto::status::Snapshot`) on connect and on every change; writing
+(0600): one JSON line (`status::Snapshot`, src/proto/status.h) on connect and on every change; writing
 `stop` shuts the server down like Ctrl+C. A second `localdesk` refuses to start while one
 answers there.
 
@@ -169,7 +187,7 @@ Transports: the page uses WebSocket (wss, TCP 4433) on WebKit (every iOS browser
 macOS) and WebTransport (UDP 4433) elsewhere; `?transport=ws` / `?transport=wt` forces one.
 WebKit's WebTransport never tops up QUIC's connection flow-control credit, so its sessions
 freeze after ~16 MiB (see STATUS.md). Desktop Chrome/Brave refuse WebTransport certificates
-from a local CA ("certificate unknown" in the server log): enable
+from a local CA ("TLS handshake failed (alert 46)", certificate unknown, in the server log): enable
 `brave://flags/#webtransport-developer-mode` (or `chrome://flags/...`) on that machine, or
 use `?transport=ws`. WebSocket: one binary message per frame (same header),
 control messages back as binary messages; frames always arrive in order.
@@ -183,7 +201,7 @@ the file's next keyframe.
 ## Screen capture
 
 ```sh
-cargo run -p capture --example grab -- [--seconds 5] [--png shot.png] [--verbose]
+build/grab [--seconds 5] [--png shot.png] [--verbose]
 ```
 
 The first run shows GNOME's screen-share dialog. The restore token is saved in
@@ -193,7 +211,7 @@ intervals per second. GNOME only sends a frame when the screen changes, so move 
 `--png` copies one frame to the CPU (debug only). `--size` as for the server.
 
 ```sh
-cargo run -p capture --example encode -- [--seconds 10] [--out screen.h264] [--png small.png] \
+build/encode [--seconds 10] [--out screen.h264] [--png small.png] \
     [--size 1920x1080|native] [--bitrate 16000000]
 ffplay screen.h264
 ```
@@ -201,31 +219,30 @@ ffplay screen.h264
 `encode` encodes each captured frame with NVENC and prints per second: fps, encode time,
 bytes per frame, bitrate and keyframes (~2.8 ms per 1080p frame, ~4.9 ms at 1440p, RTX 3070).
 
-How a frame gets into CUDA (`crates/gpu/csrc/gpu.c`): GNOME's DMA-BUF is imported as an
+How a frame gets into CUDA (`src/gpu/gpu.c`): GNOME's DMA-BUF is imported as an
 EGLImage and bound to a GL texture. CUDA refuses to register that texture (and the EGLImage),
 so a GL blit (`glBlitFramebuffer`, bilinear) scales it into one of 3 GL-allocated textures
 that CUDA registered once (1920x1080 by default; with `--size native` the slots follow the
 screen size and the blit is 1:1). Readers lock the newest slot and read it as a `CUarray`.
 The blit converts by channel, so the slots hold R, G, B, x bytes, not GNOME's BGRx.
 
-Encoding (`crates/gpu/csrc/enc.c`): NVENC (loaded with `dlopen`) registers each slot's
+Encoding (`src/gpu/enc.c`): NVENC (loaded with `dlopen`) registers each slot's
 `CUarray` once and reads it as `ABGR` (R in the low byte), converting to YUV 4:2:0 itself
 (BT.709, limited range, signalled in the VUI). H.264 High, preset P4 + ultra-low-latency
 tuning, CBR with a one-frame VBV at a nominal 60 fps, no B-frames, AUD before each frame,
 SPS/PPS before each IDR. `gpu_enc_frame` is synchronous (Linux NVENC has no async mode).
 
 ```sh
-cargo run -p capture --example audio -- [--seconds 5]   # audio capture: samples/s and peak level
+build/audio [--seconds 5]   # audio capture: samples/s and peak level
 ```
 
 ## Tools
 
 ```sh
-cargo test                                            # protocol tests
+meson test -C build                                   # unit tests (build/tests [name filter] runs them directly)
 cd web && npm test                                    # jitter buffer tests
-cargo run -p transport --example probe -- [url] [secs]   # command-line client, checks frames, requests one keyframe
-cargo run -p h264 --bin split -- test-data/test.h264
-cargo run -p hls --example mux -- test-data/test.h264 /tmp/hls [fps] [secs]   # HLS path offline (H.264 file + tone)
+build/h264-split test-data/test.h264
+build/hls-mux test-data/test.h264 /tmp/hls [fps] [secs]   # HLS path offline (H.264 file + tone)
 ffmpeg -v error -i /tmp/hls/stream.m3u8 -f null -                             # ...then decode it: no output = clean
 ```
 

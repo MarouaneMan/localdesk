@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds dist/localdesk_<version>_amd64.deb: both binaries (release), the Activities entry,
-# make-cert.sh and the license. Version from the workspace Cargo.toml.
+# make-cert.sh and the license. Version from meson.build.
 #
 #   scripts/make-deb.sh
 #   sudo apt install ./dist/localdesk_<version>_amd64.deb
@@ -9,17 +9,19 @@
 # libnvidia-encode) can't be a dependency: it comes with the driver, not a fixed package.
 set -e
 cd "$(dirname "$0")/.."
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+VERSION=$(sed -n "s/^  version: '\(.*\)',/\1/p" meson.build | head -n 1)
 ARCH=$(dpkg --print-architecture)
 MAINTAINER=$(git log -1 --format='%an <%ae>')
 OUT=dist/localdesk_${VERSION}_${ARCH}.deb
-ROOT=target/deb/localdesk
+BUILD=build-deb
+ROOT=$BUILD/deb/localdesk
 
-cargo build --release --locked -p server -p tray
+[ -d "$BUILD" ] || meson setup "$BUILD" --buildtype=release
+meson compile -C "$BUILD" localdesk localdesk-tray
 
 rm -rf "$ROOT"
-install -Dm755 target/release/localdesk "$ROOT/usr/bin/localdesk"
-install -Dm755 target/release/localdesk-tray "$ROOT/usr/bin/localdesk-tray"
+install -Dm755 "$BUILD/localdesk" "$ROOT/usr/bin/localdesk"
+install -Dm755 "$BUILD/localdesk-tray" "$ROOT/usr/bin/localdesk-tray"
 strip --strip-unneeded "$ROOT/usr/bin/localdesk" "$ROOT/usr/bin/localdesk-tray"
 install -Dm755 scripts/make-cert.sh "$ROOT/usr/share/localdesk/make-cert.sh"
 install -Dm644 LICENSE "$ROOT/usr/share/doc/localdesk/copyright"
@@ -50,7 +52,7 @@ Version: $VERSION
 Architecture: $ARCH
 Maintainer: $MAINTAINER
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
-Depends: libc6 (>= 2.39), libgcc-s1, libegl1, libpipewire-0.3-0t64 (>= 0.3.75), libglib2.0-0t64, libgtk-4-1 (>= 4.14), openssl
+Depends: libc6 (>= 2.39), libgcc-s1, libstdc++6 (>= 15), libegl1, libpipewire-0.3-0t64 (>= 0.3.75), libglib2.0-0t64, libgtk-4-1 (>= 4.14), libwayland-client0, libssl3t64 (>= 3.5), libngtcp2-16, libngtcp2-crypto-ossl0, libnghttp3-9, libfdk-aac2, openssl
 Recommends: avahi-daemon, wl-clipboard, xdg-utils
 Section: net
 Priority: optional

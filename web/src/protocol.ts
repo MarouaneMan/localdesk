@@ -1,4 +1,4 @@
-// Mirror of crates/proto/src/lib.rs. Keep the two in sync.
+// Mirror of src/proto/proto.h. Keep the two in sync.
 //
 // offset size field
 //      0    1 version      (= VERSION)
