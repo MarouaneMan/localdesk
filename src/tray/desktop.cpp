@@ -18,11 +18,12 @@ std::filesystem::path exe() {
     return ec ? std::filesystem::path("localdesk-tray") : p;
 }
 
-std::string entry() {
+// The app-grid entry opens the window; the login one (`at_login`) starts in the top bar only.
+std::string entry(bool at_login = false) {
     return std::format(
         "[Desktop Entry]\nType=Application\nName=LocalDesk\nComment=Stream this screen to the phone and the TV\n"
-        "Exec={}\nIcon=video-display\nTerminal=false\nCategories=Network;RemoteAccess;\nStartupNotify=false\n",
-        exe().string());
+        "Exec={}{}\nIcon=video-display\nTerminal=false\nCategories=Network;RemoteAccess;\nStartupNotify=false\n",
+        exe().string(), at_login ? " --background" : "");
 }
 
 // Runs argv in the background with stdout/stderr discarded; `stdin_text` is written to its
@@ -56,7 +57,7 @@ void spawn(std::initializer_list<const char*> argv, const char* env_name, const 
 void install_app_entry() {
     // Installed from the .deb: the package provides the entry already.
     if (exe().string().starts_with("/usr/")) {
-        if (autostart_enabled()) write_file(autostart_path(), entry());
+        if (autostart_enabled()) write_file(autostart_path(), entry(true));
         return;
     }
     auto dir = xdg_dir("XDG_DATA_HOME", ".local/share") / "applications";
@@ -70,7 +71,7 @@ void install_app_entry() {
     }
     if (have != want) write_file(path, want);
     // Keep an enabled autostart entry pointing at this binary too.
-    if (autostart_enabled()) write_file(autostart_path(), want);
+    if (autostart_enabled()) write_file(autostart_path(), entry(true));
 }
 
 bool autostart_enabled() { return std::filesystem::exists(autostart_path()); }
@@ -79,7 +80,7 @@ void set_autostart(bool on) {
     auto path = autostart_path();
     if (on) {
         std::filesystem::create_directories(path.parent_path());
-        write_file(path, entry());
+        write_file(path, entry(true));
     } else {
         std::filesystem::remove(path);
     }

@@ -84,7 +84,8 @@ http://<name>:8080/stream.m3u8   the live playlist itself, for players that take
 ## The tray
 
 `localdesk-tray` (or LocalDesk in Activities; `--start` also starts the server) puts an icon in
-GNOME's top bar, through Ubuntu's AppIndicator extension.
+GNOME's top bar, through Ubuntu's AppIndicator extension, and opens its window. Started at login,
+it stays in the top bar without the window.
 
 - **Icon:** grey stopped, yellow starting/stopping, green running with nobody, blue a phone is
   connected, orange a TV is watching, red failed. A badge counts viewers.

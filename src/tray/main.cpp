@@ -4,8 +4,9 @@
 // Everything runs on the GLib main loop: GTK (the window), D-Bus (the tray icon), the child
 // process and the status socket. They share tray::Hub.
 //
-// `localdesk-tray --start` also starts the server right away. Launching it again while it runs
-// opens the window of the running one (GTK's single-instance application).
+// Launched by hand it opens its window; `--background` (the login entry) starts in the top bar
+// only. `--start` also starts the server right away. Launching it again while it runs opens the
+// window of the running one (GTK's single-instance application).
 
 #include <gtk/gtk.h>
 
@@ -30,6 +31,7 @@ namespace {
 struct App {
     GtkApplication* gtk = nullptr;
     bool start_now = false;
+    bool background = false;  // no window on our own start
     bool first_activation = true;
     Hub hub;
     std::unique_ptr<Supervisor> supervisor;
@@ -76,12 +78,14 @@ void startup(GtkApplication* gtk, App* app) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool start_now = false;
+    bool start_now = false, background = false;
     std::optional<std::string> screenshot;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--start") {
             start_now = true;
+        } else if (a == "--background") {
+            background = true;
         } else if (a == "--screenshot") {
             // Docs only: the window with made-up data, rendered to a PNG (see demo.cpp).
             if (i + 1 >= argc) {
@@ -90,7 +94,9 @@ int main(int argc, char** argv) {
             }
             screenshot = argv[++i];
         } else if (a == "-h" || a == "--help") {
-            printf("localdesk-tray [--start]\n\nLocalDesk in the top bar. --start: start the server right away.\n");
+            printf("localdesk-tray [--start] [--background]\n\nLocalDesk in the top bar.\n"
+                   "  --start       start the server right away\n"
+                   "  --background  don't open the window (used at login)\n");
             return 0;
         } else {
             fprintf(stderr, "unknown argument \"%s\" (try --help)\n", a.c_str());
@@ -118,13 +124,16 @@ int main(int argc, char** argv) {
 
     App app;
     app.start_now = start_now;
+    app.background = background;
     app.gtk = gtk_application_new(desktop::APP_ID, G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app.gtk, "startup", G_CALLBACK(+[](GtkApplication* gtk, gpointer data) { startup(gtk, static_cast<App*>(data)); }),
                      &app);
-    // The first activation is our own start; later ones are the user launching us again.
+    // The first activation is our own start (window unless --background); later ones are the
+    // user launching us again.
     g_signal_connect(app.gtk, "activate", G_CALLBACK(+[](GtkApplication*, gpointer data) {
                          auto* app = static_cast<App*>(data);
-                         if (!std::exchange(app->first_activation, false)) app->show(std::nullopt);
+                         bool ours = std::exchange(app->first_activation, false);
+                         if (!ours || !app->background) app->show(std::nullopt);
                      }),
                      &app);
     // GTK must not see our arguments.
