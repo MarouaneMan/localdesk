@@ -37,12 +37,6 @@ public:
         return woke;
     }
 
-    void wait() {
-        std::unique_lock lock(m_);
-        cv_.wait(lock, [&] { return flag_; });
-        flag_ = false;
-    }
-
 private:
     std::mutex m_;
     std::condition_variable cv_;
@@ -129,11 +123,6 @@ public:
     bool closed() {
         std::lock_guard lock(m_);
         return closed_;
-    }
-
-    size_t size() {
-        std::lock_guard lock(m_);
-        return q_.size();
     }
 
     void set_wakeup(std::shared_ptr<Wakeup> w) {

@@ -15,10 +15,10 @@ constexpr auto LOG_EVERY = std::chrono::seconds(5);
 
 const Clock::time_point START = Clock::now();
 
-// 0..=65535 → 0.0..=1.0
+// 0..65535 → 0.0..1.0
 double unit(uint16_t v) { return double(v) / 65535.0; }
 
-// Queued for the input worker (a few D-Bus calls), so frames keep flowing.
+// Sent without waiting for the portal, so frames keep flowing.
 void click(const std::optional<capture::Input>& input, proto::Button button, uint16_t x, uint16_t y) {
     if (!input) return log::debug(TARGET, "click ignored: no input (view only, or not the screen source)");
     input->click(button == proto::Button::Left ? capture::Button::Left : capture::Button::Right, unit(x), unit(y));

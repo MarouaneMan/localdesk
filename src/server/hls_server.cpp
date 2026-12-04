@@ -77,13 +77,20 @@ std::string Hls::url() const { return std::format("http://{}:{}/tv.m3u", local_n
 
 void Hls::shutdown() {
     std::unique_ptr<Pipeline> p;
+    bool first;
     {
+        // With m_ held, so a request still being served can't start a new pipeline after this
+        // (watching() checks quitting_ under m_).
         std::lock_guard lock(m_);
+        first = !quitting_.exchange(true);
         p = std::move(pipeline_);
     }
     if (p) stop_pipeline(std::move(p));
-    if (quitting_.exchange(true)) return;
+    if (!first) return;
     acceptor_.reset();
+    {
+        std::lock_guard lock(idle_m_);  // the idler is waiting, not between its check and its wait
+    }
     idle_cv_.notify_all();
     if (idler_.joinable()) idler_.join();
 }
@@ -183,6 +190,7 @@ Bytes Hls::segment(uint64_t seq) {
 // Someone is watching: note the time and make sure the pipeline runs.
 void Hls::watching() {
     std::lock_guard lock(m_);
+    if (quitting_) return;
     last_request_ = Clock::now();
     if (pipeline_ && !pipeline_->finished) return;
     if (last_start_ && Clock::now() - *last_start_ < RESTART_GAP) return;  // the last one just failed; don't spin
