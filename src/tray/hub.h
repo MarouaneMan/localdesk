@@ -69,7 +69,10 @@ public:
     // Commands for the supervisor.
     std::function<void(Cmd)> command;
 
+    Hub() = default;
     ~Hub();
+    Hub(const Hub&) = delete;  // owns the log FILE*
+    Hub& operator=(const Hub&) = delete;
     // Changes the model and refreshes the tray and the window.
     void update(const std::function<void(Model&)>& f);
     // A log line: to the file, the ring, the window.

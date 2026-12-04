@@ -109,6 +109,8 @@ Sni::Sni(Hub& hub, std::function<void(const std::string&)> failed) : hub_(hub), 
 }
 
 Sni::~Sni() {
+    g_cancellable_cancel(cancel_);
+    g_object_unref(cancel_);
     if (watch_id_) g_bus_unwatch_name(watch_id_);
     if (own_id_) g_bus_unown_name(own_id_);
     if (bus_) {
@@ -155,11 +157,15 @@ void Sni::on_bus(GDBusConnection* bus) {
 void Sni::register_item() {
     g_dbus_connection_call(
         bus_, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher",
-        "RegisterStatusNotifierItem", g_variant_new("(s)", name_.c_str()), nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
+        "RegisterStatusNotifierItem", g_variant_new("(s)", name_.c_str()), nullptr, G_DBUS_CALL_FLAGS_NONE, -1, cancel_,
         [](GObject* src, GAsyncResult* res, gpointer self) {
-            auto* s = static_cast<Sni*>(self);
             GError* e = nullptr;
             GVariant* r = g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &e);
+            if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+                g_error_free(e);
+                return;  // `self` may be gone
+            }
+            auto* s = static_cast<Sni*>(self);
             if (r) {
                 g_variant_unref(r);
                 s->registered_once_ = true;

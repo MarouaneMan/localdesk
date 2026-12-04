@@ -72,7 +72,7 @@ void Hub::rotate_log() {
     log_file_ = fopen(path.c_str(), "w");
 }
 
-std::filesystem::path log_path() { return xdg_dir("XDG_STATE_HOME", ".local/state") / "localdesk" / "localdesk.log"; }
+std::filesystem::path log_path() { return state_dir() / "localdesk.log"; }
 
 std::string ago(uint64_t since) {
     uint64_t now = status::now();

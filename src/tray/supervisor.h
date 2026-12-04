@@ -30,6 +30,8 @@ private:
     void follow_status();
     void read_status(GDataInputStream* in);
     void status_gone();
+    // Connects to the status socket again in a second.
+    void retry_status();
 
     Hub& hub_;
     GSubprocess* child_ = nullptr;
@@ -37,6 +39,7 @@ private:
     bool stopping_ = false;
     bool quitting_ = false;
     guint kill_timer_ = 0;
+    guint retry_timer_ = 0;
 };
 
 }  // namespace ld::tray

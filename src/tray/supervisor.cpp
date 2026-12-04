@@ -21,6 +21,7 @@ Supervisor::~Supervisor() {
     g_cancellable_cancel(cancel_);
     g_object_unref(cancel_);
     if (kill_timer_) g_source_remove(kill_timer_);
+    if (retry_timer_) g_source_remove(retry_timer_);
     if (child_) g_object_unref(child_);
 }
 
@@ -202,10 +203,7 @@ void Supervisor::follow_status() {
                 bool cancelled = g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED);
                 g_clear_error(&e);
                 if (cancelled) return;
-                g_timeout_add_seconds(1, [](gpointer d) {
-                    static_cast<Supervisor*>(d)->follow_status();
-                    return G_SOURCE_REMOVE;
-                }, data);
+                static_cast<Supervisor*>(data)->retry_status();
                 return;
             }
             GDataInputStream* in = g_data_input_stream_new(g_io_stream_get_input_stream(G_IO_STREAM(conn)));
@@ -231,10 +229,7 @@ void Supervisor::read_status(GDataInputStream* in) {
                 g_object_unref(in);
                 if (cancelled) return;
                 sup->status_gone();
-                g_timeout_add_seconds(1, [](gpointer d) {
-                    static_cast<Supervisor*>(d)->follow_status();
-                    return G_SOURCE_REMOVE;
-                }, sup);
+                sup->retry_status();
                 return;
             }
             if (auto snap = status::Snapshot::from_json(line)) {
@@ -248,6 +243,16 @@ void Supervisor::read_status(GDataInputStream* in) {
             sup->read_status(in);
         },
         this);
+}
+
+void Supervisor::retry_status() {
+    if (retry_timer_) return;
+    retry_timer_ = g_timeout_add_seconds(1, [](gpointer d) {
+        auto* sup = static_cast<Supervisor*>(d);
+        sup->retry_timer_ = 0;
+        sup->follow_status();
+        return G_SOURCE_REMOVE;
+    }, this);
 }
 
 // Gone: our child's exit is handled by exited(); an outside server just disappears.

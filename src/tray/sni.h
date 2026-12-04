@@ -55,6 +55,7 @@ private:
     Hub& hub_;
     std::function<void(const std::string&)> failed_;
     GDBusConnection* bus_ = nullptr;
+    GCancellable* cancel_ = g_cancellable_new();  // pending calls back into this object
     std::string name_;
     guint own_id_ = 0, watch_id_ = 0, sni_reg_ = 0, menu_reg_ = 0;
     uint32_t revision_ = 1;
