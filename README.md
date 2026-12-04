@@ -2,15 +2,15 @@
 
 Your Linux desktop on your phone and your TV, over the home network.
 
+![Status and logs window](docs/tray-window.png)
+
+![Tray icon states: stopped, starting, running, 1 phone, 2 TVs, 10+ viewers, failed](docs/tray-icons.png)
+
 - **Phone/tablet:** open a page in the browser and you get the live desktop, encoded on the GPU
   and streamed with well under a millisecond added by the server. The phone works as a
   trackpad: move the pointer, tap to click, pinch to zoom.
 - **TV:** the same screen **with sound**, as an HLS stream any TV or IPTV app can play.
 - **Top bar:** a GNOME tray icon starts and stops it all and shows who's watching.
-
-![Status and logs window](docs/tray-window.png)
-
-![Tray icon states: stopped, starting, running, 1 phone, 2 TVs, 10+ viewers, failed](docs/tray-icons.png)
 
 Nothing leaves your network: no account, no cloud, no relay. One binary serves the page, the
 stream and the TV playlist.
