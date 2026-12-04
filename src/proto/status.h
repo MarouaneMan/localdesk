@@ -44,7 +44,7 @@ struct Snapshot {
     std::vector<TvViewer> tv_viewers;
     bool operator==(const Snapshot&) const = default;
 
-    // One line of JSON, same fields as the Rust server wrote.
+    // One line of JSON (the tray reads these field names).
     std::string to_json() const;
     // nullopt if `line` isn't a snapshot.
     static std::optional<Snapshot> from_json(const std::string& line);

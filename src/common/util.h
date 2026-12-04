@@ -13,7 +13,7 @@
 
 namespace ld {
 
-// An error with context, printed like anyhow's "{:#}": "outer: inner: cause".
+// An error whose message carries its context: "outer: inner: cause" (see with_context).
 struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

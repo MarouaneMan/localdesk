@@ -106,7 +106,7 @@ TEST(status_json_round_trip) {
     CHECK(*back == s);
     CHECK(s.to_json().find('\n') == std::string::npos);
     CHECK(!ld::status::Snapshot::from_json("nope"));
-    // Fields the Rust server wrote, by name.
+    // The field names the tray reads.
     auto j = s.to_json();
     for (auto f : {"\"version\"", "\"pid\"", "\"started\"", "\"page\"", "\"tv\"", "\"tv_running\"", "\"sessions\"", "\"tv_viewers\"",
                    "\"remote\"", "\"transport\"", "\"since\"", "\"ip\""}) {

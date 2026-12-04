@@ -1,4 +1,4 @@
-// Small thread primitives that stand in for tokio's channels:
+// Small thread primitives:
 //
 // - Wakeup: wakes one waiting loop (a session's send loop) when any of its inputs changes.
 // - Channel<T>: a queue (bounded or not) that can be closed; can poke a Wakeup on push.

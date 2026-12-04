@@ -76,8 +76,8 @@ std::string SockAddr::to_string() const {
         port = ntohs(a->sin6_port);
         v6 = !IN6_IS_ADDR_V4MAPPED(&a->sin6_addr);
     }
-    // Rust printed IPv4-mapped peers of a [::] socket as [::ffff:a.b.c.d]:port; the plain
-    // IPv4 form reads better and is what the status socket shows anyway.
+    // IPv4 peers of the dual-stack [::] socket come as IPv4-mapped IPv6; shown as plain IPv4,
+    // as the status socket does.
     return v6 ? "[" + ip() + "]:" + std::to_string(port) : ip() + ":" + std::to_string(port);
 }
 

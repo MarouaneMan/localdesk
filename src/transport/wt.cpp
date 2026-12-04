@@ -4,11 +4,12 @@
 // One thread owns every connection: it polls the UDP socket, an eventfd for commands from the
 // session threads, and the connections' timers. Sessions call send_frame from their own
 // thread; it posts the frame here and waits until its stream is open (QUIC stream credit may
-// make it wait), as the Rust version did.
+// make it wait), so frames keep their order.
 //
 // Frames go out oldest stream first: streams are kept in a map ordered by stream id, which is
 // the order they were opened in, and every packet takes data from the first stream that has
-// some (and isn't flow-control blocked). That's the priority quinn had (older frame first).
+// some (and isn't flow-control blocked). A keyframe thus goes out whole before the frames that
+// need it.
 
 #include "transport/wt.h"
 
@@ -98,7 +99,7 @@ bool get_varint(const std::vector<uint8_t>& b, size_t& pos, uint64_t& v) {
     return true;
 }
 
-// Our SETTINGS, as wtransport sent them: no QPACK dynamic table, extended CONNECT, HTTP
+// Our SETTINGS (Chrome accepts these): no QPACK dynamic table, extended CONNECT, HTTP
 // datagrams, WebTransport (draft-02's ENABLE_WEBTRANSPORT and the later MAX_SESSIONS).
 std::vector<uint8_t> control_stream() {
     std::vector<uint8_t> settings;
@@ -348,7 +349,7 @@ public:
     explicit WtSession(std::shared_ptr<SessionShared> s, SockAddr remote) : s_(std::move(s)) { remote_ = remote; }
 
     ~WtSession() override {
-        // Dropping the session closes the connection (quinn did that when the last handle went).
+        // Dropping the session closes the connection.
         if (auto core = s_->core.lock()) {
             auto id = s_->conn_id;
             core->post([core = core.get(), id] {
@@ -610,7 +611,7 @@ WtServer::Core::Conn* WtServer::Core::accept_conn(const uint8_t* data, size_t le
     // Drop clients that vanish without closing (iPhone locked, Wi-Fi gone) after 5 s; the
     // 1 s keep-alives stop a healthy but quiet connection from hitting it.
     params.max_idle_timeout = std::chrono::duration_cast<std::chrono::nanoseconds>(IDLE_TIMEOUT).count();
-    // Browsers want datagram support for WebTransport (quinn had it on by default).
+    // Browsers want datagram support for WebTransport.
     params.max_datagram_frame_size = 65535;
     params.original_dcid = hd.dcid;
     params.original_dcid_present = 1;

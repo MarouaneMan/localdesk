@@ -12,9 +12,9 @@ uint32_t ld_video_format_bgra(void) { return SPA_VIDEO_FORMAT_BGRA; }
 
 const char *ld_video_format_name(uint32_t format) {
     switch (format) {
-        case SPA_VIDEO_FORMAT_BGRx: return "VideoFormat::BGRx";
-        case SPA_VIDEO_FORMAT_BGRA: return "VideoFormat::BGRA";
-        default: return "VideoFormat::Unknown";
+        case SPA_VIDEO_FORMAT_BGRx: return "BGRx";
+        case SPA_VIDEO_FORMAT_BGRA: return "BGRA";
+        default: return "unknown";
     }
 }
 

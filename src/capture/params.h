@@ -17,7 +17,7 @@ struct spa_pod_builder;
 // SPA video formats used here (spa_video_format values).
 uint32_t ld_video_format_bgrx(void);
 uint32_t ld_video_format_bgra(void);
-// "VideoFormat::BGRx" style, as the Rust version logged it.
+// "BGRx", "BGRA" or "unknown", for log lines.
 const char *ld_video_format_name(uint32_t format);
 
 // An EnumFormat for DMA-BUF: `mods` as a MANDATORY choice (DONT_FIXATE while there is more than

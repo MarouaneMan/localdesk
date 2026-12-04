@@ -1,5 +1,5 @@
-// Logging in the format the Rust version printed (tracing's default), which the tray's log
-// view relies on (it looks for " WARN " and " ERROR "):
+// Log lines in this format, which the tray's log view relies on (it looks for " WARN " and
+// " ERROR "):
 //
 //   2026-11-14T18:00:01.102345Z  INFO transport: WebTransport listening on udp/4433
 //

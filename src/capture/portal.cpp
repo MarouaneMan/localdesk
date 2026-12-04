@@ -153,7 +153,7 @@ Stream first_stream(GVariant* results) {
 }
 
 std::string size_text(const std::optional<std::pair<int, int>>& s) {
-    return s ? std::format("Some(({}, {}))", s->first, s->second) : "None";
+    return s ? std::format("{}x{}", s->first, s->second) : "unknown";
 }
 
 }  // namespace

@@ -333,7 +333,7 @@ void Sni::menu_call(GDBusConnection*, const char*, const char*, const char*, con
     auto* s = static_cast<Sni*>(self);
     std::string m = method;
     if (m == "GetLayout") {
-        // Rebuilt on each fetch, like ksni: ages ("3 min") move on.
+        // Rebuilt on each fetch, so ages ("3 min") stay current.
         s->build_menu();
         return g_dbus_method_invocation_return_value(inv, g_variant_new("(u@(ia{sv}av))", s->revision_, s->layout()));
     }
