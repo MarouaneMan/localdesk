@@ -1,249 +1,222 @@
 # LocalDesk
 
-C++ streaming server + browser client over WebTransport, plus an HLS stream with audio for TVs.
+Your Linux desktop on your phone and your TV, over the home network.
 
-```
-src/proto          wire format (frame header, control messages), shared with web/src/protocol.ts
-src/transport      WebTransport (udp, ngtcp2 + own HTTP/3 layer) + WebSocket (tcp, OpenSSL) server on one
-                   port: frames out, control messages in
-src/server         the `localdesk` binary: CLI, frame sources (live screen, H.264 file loop or fake frames),
-                   send loop, page server, status socket, TV stream
-src/h264           Annex B splitter
-src/capture        screen capture: GNOME portal + PipeWire DMA-BUFs → scaled frames in CUDA;
-                   audio: PipeWire capture of the default output's monitor
-src/tray           `localdesk-tray`: top-bar icon (StatusNotifierItem + dbusmenu over GDBus) + GTK4 window
-src/hls            TV stream pieces: AAC (libfdk-aac), audio timeline, MPEG-TS muxer, segments + playlist
-src/gpu            C library (EGL, GL, CUDA driver API, NVENC) behind a small C++ wrapper
-src/common         logging, threads plumbing (Channel, Watch, Wakeup), files, sockets
-tools/             development tools (capture, encode, audio, HLS mux, H.264 split)
-tests/             unit tests
-web/               Vite + TypeScript client: jitter buffer → WebCodecs decoder → canvas
-scripts/make-cert.sh  local CA + server cert for <hostname>.local, in ~/.config/localdesk
-```
+- **Phone/tablet:** open a page in the browser and you get the live desktop, encoded on the GPU
+  and streamed with well under a millisecond added by the server. The phone works as a
+  trackpad: move the pointer, tap to click, pinch to zoom.
+- **TV:** the same screen **with sound**, as an HLS stream any TV or IPTV app can play.
+- **Top bar:** a GNOME tray icon starts and stops it all and shows who's watching.
 
-Threads, no async: each client has a thread for its send loop (WebSocket: plus one for its
-socket); WebTransport runs on one UDP thread; capture, TV stream, page server and status socket
-have their own. The tray runs everything on the GLib main loop.
+![Status and logs window](docs/tray-window.png)
 
-## Install from a release (Ubuntu 24.04 or newer)
+![Tray icon states: stopped, starting, running, 1 phone, 2 TVs, 10+ viewers, failed](docs/tray-icons.png)
 
-Needs GNOME on Wayland and an NVIDIA GPU with the proprietary driver (CUDA + NVENC come
-with it). Download `localdesk_<version>_amd64.deb` from the
+Nothing leaves your network: no account, no cloud, no relay. One binary serves the page, the
+stream and the TV playlist.
+
+## Requirements
+
+- Linux with **GNOME on Wayland** (screen and pointer go through GNOME's RemoteDesktop portal).
+- An **NVIDIA GPU** with the proprietary driver (capture is scaled in CUDA, encoded with NVENC).
+- Ubuntu 24.04 or newer for the `.deb`; any recent distribution to build from source.
+- On the phone: a recent browser with WebCodecs (any iOS browser, Chrome on Android).
+
+## Install
+
+Download `localdesk_<version>_amd64.deb` from the
 [releases](https://github.com/MarouaneMan/localdesk/releases), then:
 
 ```sh
 sudo apt install ./localdesk_*_amd64.deb
-/usr/share/localdesk/make-cert.sh   # once: CA + cert for <hostname>.local in ~/.config/localdesk
-localdesk-tray                       # or LocalDesk in Activities
+/usr/share/localdesk/make-cert.sh   # once: a local CA + a cert for <hostname>.local, in ~/.config/localdesk
+localdesk-tray                       # or "LocalDesk" in Activities
 ```
 
-Then trust `~/.config/localdesk/ca.crt` on each phone (see Run below). Building a package:
-`scripts/make-deb.sh` writes `dist/localdesk_<version>_amd64.deb`.
+The page is served over HTTPS (browsers require it for WebTransport, WebCodecs and the wake
+lock), so each phone must trust the local CA once: send it
+`~/.config/localdesk/ca.crt`, install it, and on iOS enable it under Settings → General →
+About → Certificate Trust Settings.
 
-## Build from source
+## Quick start
 
-```sh
-# C++23 (g++ 14 or newer), Meson.
-# libffmpeg-nvenc-dev: nvEncodeAPI.h (libnvidia-encode.so.1 itself comes with the driver)
-# libngtcp2-*, libnghttp3-dev: QUIC (WebTransport); nghttp3 only for its QPACK decoder
-sudo apt install g++ meson ninja-build pkg-config python3 \
-    libpipewire-0.3-dev libspa-0.2-dev libegl-dev libffmpeg-nvenc-dev libgtk-4-dev \
-    libwayland-dev wayland-protocols libssl-dev libngtcp2-dev libngtcp2-crypto-ossl-dev \
-    libnghttp3-dev libfdk-aac-dev nlohmann-json3-dev libcli11-dev
-```
+1. Click **Start** in the tray menu (or run `localdesk` in a terminal). The first time, GNOME
+   asks what to share and whether to allow remote control; the answer is remembered.
+2. On the phone, open `https://<hostname>.local:8443` (the tray's "Open the page" and the
+   server's log show the exact URL).
+3. For the TV, open `http://<pc-ip>:8080/tv.m3u` in an IPTV app (see [TV stream](#tv-stream)).
 
-Plus the CUDA toolkit for the headers (and nvcc, later). Only the toolkit, not the
-`cuda`/`cuda-drivers` packages, which would replace the NVIDIA driver:
+## Using it from the phone
 
-```sh
-wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
-sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt update
-sudo apt install cuda-toolkit-13-4     # headers from /usr/local/cuda, or meson setup -Dcuda-toolkit=...
-```
+Like a laptop trackpad (`web/src/trackpad.ts`):
 
-```sh
-meson setup build        # once
-meson compile -C build   # everything: localdesk, localdesk-tray, tools, tests
-meson test -C build      # unit tests
-sudo meson install -C build   # localdesk and localdesk-tray in /usr/local/bin
-```
+| Gesture | Does |
+|---|---|
+| one finger | moves the desktop pointer (with acceleration) |
+| tap | left click at the pointer |
+| long press (500 ms) | right click at the pointer |
+| pinch | zooms the picture on the phone (1–6×); the view follows the pointer |
+| two fingers | pan while zoomed |
 
-## Run
+The **stats** button shows frame rate, delay and decode time; the **suspend** button puts the PC to
+sleep (after a confirmation). The page keeps the phone's screen on and reconnects by itself
+when the server restarts. `localdesk --view-only` turns pointer control (and suspend) off.
 
-```sh
-scripts/make-cert.sh                       # once: CA + cert for <hostname>.local in ~/.config/localdesk
-meson compile -C build && sudo meson install -C build   # installs `localdesk` in /usr/local/bin
-localdesk                                  # streams the screen
-```
-
-`localdesk` serves the page itself on `https://<hostname>.local:8443` (and prints the URL);
-the stream goes over udp/tcp 4433. Open it on a device that trusts
-`~/.config/localdesk/ca.crt`. The page reconnects when the server restarts. The `stats`
-button toggles the stats panel. Rerun the install line to update the binary.
-
-The page is built into the binary: building runs `npm ci` (first time) and `npm run build`
-in `web/` when something there changed, so it needs Node.js and npm.
-
-Working on it: `build/localdesk [options]` runs the binary from the build directory.
-`cd web && npm run dev` serves the client on `https://<hostname>.local:8444` and reloads the
-page on every save; the server keeps running as usual (`--web-port 0` turns its own page off).
-
-## Top bar (`localdesk-tray`)
-
-```sh
-localdesk-tray      # installed next to localdesk; or LocalDesk in Activities; --start starts the server too
-```
-
-An icon in GNOME's top bar (through Ubuntu's AppIndicator extension) that starts and stops
-`localdesk` and shows what it's doing:
-
-![Tray icon states](docs/tray-icons.png)
-
-![Status and logs window](docs/tray-window.png)
-
-- Color: grey stopped, yellow starting/stopping (a first start waits on the share dialog),
-  green running with nobody, blue a phone is connected, orange the TV is watching, red it
-  failed. A badge counts viewers (phones + TVs).
-- Menu: state, Start/Stop, who's connected (IP, WebSocket/WebTransport/TV, for how long),
-  Status and logs…, Open the page, Copy the TV link, Start at login, Quit (stops the server).
-- Window (double click or "Status and logs…"): the same, plus the live log (warnings orange,
-  errors red, the tray's own lines blue). Closing it only hides it.
-- The server's output goes to `~/.local/state/localdesk/localdesk.log` (previous runs kept as
-  `.log.1` … `.log.3`), so a crash's log survives it.
-- A `localdesk` started from a terminal shows up too and can be stopped from the tray; its
-  log stays in the terminal. Launching the tray again opens the running one's window.
-- First run adds `~/.local/share/applications/dev.localdesk.Tray.desktop` (Activities);
-  "Start at login" writes the same entry to `~/.config/autostart/`.
-
-The images are generated, with made-up data: `localdesk-tray --screenshot docs/tray-window.png`
-renders the window, and `build/tests manual_dump_icons` writes the icons (as PPM, to
-`/tmp/localdesk-icons`).
-
-The tray learns the state from the server's status socket, `$XDG_RUNTIME_DIR/localdesk.sock`
-(0600): one JSON line (`status::Snapshot`, src/proto/status.h) on connect and on every change; writing
-`stop` shuts the server down like Ctrl+C. A second `localdesk` refuses to start while one
-answers there.
-
-## TV stream (HLS)
-
-The same `localdesk` also serves the screen **with sound** as HLS over plain HTTP, for TV and
-IPTV apps (replaces OBS's custom FFmpeg HLS output + `python3 -m http.server`):
+## TV stream
 
 ```
 http://<name>:8080/tv.m3u        channel list with one entry ("My PC"), for IPTV apps
 http://<name>:8080/stream.m3u8   the live playlist itself, for players that take a URL
 ```
 
-TVs usually can't resolve `<hostname>.local` (mDNS). Use the PC's IP, or a name from the
-router's DNS (a Livebox: DNS tab, "Dns Name" on the PC's row, answered as `<name>.home`; give
-the PC a static DHCP lease so the name keeps pointing at it). `tv.m3u` lists the playlist
-under whatever host the TV used to fetch it, so the name only has to work once.
+- **Names:** TVs usually can't resolve `<hostname>.local` (mDNS). Use the PC's IP, or a name
+  from your router's DNS (give the PC a static DHCP lease so it keeps pointing at it).
+  `tv.m3u` lists the playlist under whatever host the TV used, so the name only has to work once.
+- **On demand:** the stream runs only while someone watches. The first request starts it
+  (~4 s to the first two segments), and it stops 30 s after the last request.
+- **Delay:** ~4–6 s, as with any HLS. Segments stay in memory, nothing is written to disk.
+- **Video:** H.264 High at `--hls-fps` (60), quality-first: constant quality `--hls-cq` (23)
+  capped at `--hls-max-bitrate` (10 Mbit/s). A still desktop takes ~1–3 Mbit/s, fast camera
+  pans reach the cap. For 50 fps broadcasts (most European football), `--hls-fps 50` avoids judder.
+- **Audio:** whatever the PC plays (the default output), AAC-LC at `--hls-audio-bitrate`
+  (160 kbit/s), kept within 150 ms of the video.
 
-Nothing is written to disk: segments are kept in memory (the playlist lists the last 3 of 2 s).
-The stream runs only while someone watches: the first playlist or segment request starts it
-(the first playlist request waits ~4 s for two segments), and it stops 30 s after the last
-request. Fetching `tv.m3u` alone doesn't start it. Delay is ~4–6 s, as with any HLS.
+## The tray
 
-- Video: its own NVENC session on the shared capture, H.264 High at `--hls-fps` (default 60)
-  whether or not the screen changes (the last frame repeats), so segments keep coming. Rate
-  control is quality-first: VBR aiming at constant quality `--hls-cq` (23), capped at
-  `--hls-max-bitrate` (10 Mbit/s) with a 1 s buffer, spatial AQ; an IDR starts every segment. A
-  still desktop takes ~1–3 Mbit/s, fast camera pans (football) go up to the cap.
-- Audio: what the PC plays (the default output's monitor, PipeWire resamples to 48 kHz
-  stereo), AAC-LC at `--hls-audio-bitrate` (160 kbit/s). The sample count is the audio clock,
-  checked against the wall clock: gaps (output switched, no audio at all) get silence, and a
-  sound card running fast loses samples, so audio stays within 150 ms of the video.
-- Broadcasts at 50 fps (most European football) judder slightly at 60; `--hls-fps 50` fixes it.
-- `--hls-port 0` turns the TV stream off. It needs `--source screen`.
+`localdesk-tray` (or LocalDesk in Activities; `--start` also starts the server) puts an icon in
+GNOME's top bar, through Ubuntu's AppIndicator extension.
 
-Server options:
+- **Icon:** grey stopped, yellow starting/stopping, green running with nobody, blue a phone is
+  connected, orange a TV is watching, red failed. A badge counts viewers.
+- **Menu:** state, Start/Stop, who's connected (IP, WebSocket/WebTransport/TV, for how long),
+  Status and logs…, Open the page, Copy the TV link, Start at login, Quit.
+- **Window** (double click, or "Status and logs…"): the same plus the live log. Closing it only
+  hides it.
+- The server's log goes to `~/.local/state/localdesk/localdesk.log` (the three previous runs
+  are kept as `.log.1` … `.log.3`), so a crash's log survives it.
+- A `localdesk` started from a terminal shows up too and can be stopped from the tray.
+
+## Options
 
 ```sh
-localdesk                                                   # live screen, H.264 1080p, CBR 16 Mbit/s, clicks
-localdesk --view-only                                       # no pointer control
-localdesk --hls-fps 50 --hls-max-bitrate 15000000           # TV stream at 50 fps, higher cap
-localdesk --hls-port 0                                      # no TV stream
-localdesk --bitrate 8000000 --size native                   # no downscale (2560x1440 here)
-localdesk --source fake                                     # undecodable fake frames (transport only)
-localdesk --source file --file other.h264                   # Annex B with AUDs; every IDR needs its SPS/PPS
-localdesk --source file --chaos-delay-ms 30 --chaos-every 10   # write every 10th frame 30 ms late
+localdesk                                          # live screen, 1080p H.264, CBR 16 Mbit/s, pointer control
+localdesk --view-only                              # no pointer control, no suspend
+localdesk --bitrate 8000000 --size native          # no downscale (the screen's own size)
+localdesk --hls-fps 50 --hls-max-bitrate 15000000  # TV stream at 50 fps, higher cap
+localdesk --hls-port 0                             # no TV stream
+localdesk --port 4433 --web-port 8443              # stream port (UDP + TCP) and page port
+localdesk --help                                   # everything else
 ```
 
-`--fps` (default 60) paces the file and fake sources. The screen source sends a frame each
-time GNOME delivers one (only when the screen changes), and answers a keyframe request
-right away by encoding the newest frame as an IDR, even when the screen is idle. Each client
-gets its own encoder; there is one capture for the server. An IDR also goes out every 10 s.
-Ctrl+C stops the capture (GNOME's sharing indicator goes away) and ends the sessions.
+Testing sources: `--source file --file clip.h264` loops an Annex B H.264 file (with AUDs, and
+SPS/PPS before every IDR); `--source fake` sends undecodable frames to exercise the transport
+only; `--chaos-delay-ms 30 --chaos-every 10` writes every 10th frame 30 ms late.
 
-Input (web/src/trackpad.ts), like a laptop trackpad: one finger moves the desktop pointer
-(with acceleration), tap = left click at the pointer, long press (500 ms) = right click at the
-pointer. Pinch zooms the picture on the phone only (1–6×), two fingers pan, and while zoomed
-the view follows the pointer. The stats button shows the stats panel (hidden by default). The screen source asks GNOME for screen + pointer control in one RemoteDesktop portal
-session (one dialog the first time; its restore token is
-`~/.local/state/localdesk/restore_token_remote`). `--view-only` uses a plain ScreenCast
-session instead (token `restore_token`).
+## How it works
 
-Transports: the page uses WebSocket (wss, TCP 4433) on WebKit (every iOS browser, Safari on
-macOS) and WebTransport (UDP 4433) elsewhere; `?transport=ws` / `?transport=wt` forces one.
-WebKit's WebTransport never tops up QUIC's connection flow-control credit, so its sessions
-freeze after ~16 MiB (see STATUS.md). Desktop Chrome/Brave refuse WebTransport certificates
-from a local CA ("TLS handshake failed (alert 46)", certificate unknown, in the server log): enable
-`brave://flags/#webtransport-developer-mode` (or `chrome://flags/...`) on that machine, or
-use `?transport=ws`. WebSocket: one binary message per frame (same header),
-control messages back as binary messages; frames always arrive in order.
-
-How the client handles late frames (`web/src/jitter.ts`): frames are released in
-order as soon as the next one is there. If one is missing, the frames after it
-wait up to 50 ms. Then the client jumps to a later keyframe if it already has one,
-or asks the server for one. The server's file source answers by skipping ahead to
-the file's next keyframe.
-
-## Screen capture
-
-```sh
-build/grab [--seconds 5] [--png shot.png] [--verbose]
+```
+GNOME portal ─► PipeWire DMA-BUF ─► GL blit (scale) ─► CUDA ─► NVENC H.264 ─┬─► WebTransport / WebSocket ─► phone
+  (screen + pointer)                                                         └─► HLS + AAC (PipeWire audio) ─► TV
+phone touches ─► control messages ─► portal pointer events
 ```
 
-The first run shows GNOME's screen-share dialog. The restore token is saved in
-`~/.local/state/localdesk/restore_token`, so later runs start without it (delete the file to
-pick again). `grab` prints the negotiated format and DMA-BUF modifier, then fps and frame
-intervals per second. GNOME only sends a frame when the screen changes, so move the mouse.
-`--png` copies one frame to the CPU (debug only). `--size` as for the server.
+- **Capture:** GNOME's DMA-BUF is imported as an EGLImage and scaled by a GL blit into one of
+  three textures CUDA registered once. GNOME sends a frame only when the screen changes; each
+  one is sent right away, and a keyframe request re-encodes the newest frame at once.
+- **Encode:** NVENC, H.264 High, ultra-low-latency tuning, CBR with a one-frame buffer, no
+  B-frames. ~2.8 ms per 1080p frame on an RTX 3070. Each phone gets its own encoder; the
+  capture is shared.
+- **Transport:** WebTransport (QUIC, UDP 4433) on browsers that support it well, WebSocket
+  (TLS, TCP 4433) on WebKit (every iOS browser, Safari on macOS). One stream or message per
+  frame; `?transport=ws` / `?transport=wt` forces one.
+- **Client** (`web/`): a jitter buffer releases frames in order as soon as the next one is
+  there; a missing frame holds the rest for up to 50 ms, then the client jumps to a later
+  keyframe or asks for one. WebCodecs decodes to a canvas.
+- **Threads, no async:** each phone has a send-loop thread (plus one for its socket on
+  WebSocket); all WebTransport runs on one UDP thread; capture, TV stream, page server and
+  status socket have their own. The tray runs on the GLib main loop.
+
+The tray talks to the server over `$XDG_RUNTIME_DIR/localdesk.sock` (0600): one JSON line
+(`src/proto/status.h`) on connect and on every change; writing `stop` shuts the server down.
+
+## Troubleshooting
+
+- **Desktop Chrome/Brave: "TLS handshake failed (alert 46)"** in the server log. Chromium
+  accepts WebTransport certificates only from public roots. Enable
+  `chrome://flags/#webtransport-developer-mode` (or `brave://flags/...`) on that machine, or
+  open the page with `?transport=ws`.
+- **iPhone freezes after ~16 MiB on WebTransport.** WebKit never extends QUIC's connection
+  flow-control credit (WebKit bug 319818), so the page uses WebSocket on WebKit. That's
+  automatic; it only matters if you force `?transport=wt`.
+- **The TV can't find the PC:** use the IP, or a router DNS name, not `<hostname>.local`.
+- **GNOME asks to share again:** the answer is stored as a restore token in
+  `~/.local/state/localdesk/restore_token_remote` (`restore_token` with `--view-only`). Delete
+  it to pick a different screen.
+
+## Build from source
 
 ```sh
-build/encode [--seconds 10] [--out screen.h264] [--png small.png] \
-    [--size 1920x1080|native] [--bitrate 16000000]
-ffplay screen.h264
+# C++23 (g++ 14 or newer), Meson, Node.js + npm (the page is built into the binary)
+sudo apt install g++ meson ninja-build pkg-config python3 nodejs npm \
+    libpipewire-0.3-dev libspa-0.2-dev libegl-dev libffmpeg-nvenc-dev libgtk-4-dev \
+    libwayland-dev wayland-protocols libssl-dev libngtcp2-dev libngtcp2-crypto-ossl-dev \
+    libnghttp3-dev libfdk-aac-dev nlohmann-json3-dev libcli11-dev
 ```
 
-`encode` encodes each captured frame with NVENC and prints per second: fps, encode time,
-bytes per frame, bitrate and keyframes (~2.8 ms per 1080p frame, ~4.9 ms at 1440p, RTX 3070).
-
-How a frame gets into CUDA (`src/gpu/gpu.c`): GNOME's DMA-BUF is imported as an
-EGLImage and bound to a GL texture. CUDA refuses to register that texture (and the EGLImage),
-so a GL blit (`glBlitFramebuffer`, bilinear) scales it into one of 3 GL-allocated textures
-that CUDA registered once (1920x1080 by default; with `--size native` the slots follow the
-screen size and the blit is 1:1). Readers lock the newest slot and read it as a `CUarray`.
-The blit converts by channel, so the slots hold R, G, B, x bytes, not GNOME's BGRx.
-
-Encoding (`src/gpu/enc.c`): NVENC (loaded with `dlopen`) registers each slot's
-`CUarray` once and reads it as `ABGR` (R in the low byte), converting to YUV 4:2:0 itself
-(BT.709, limited range, signalled in the VUI). H.264 High, preset P4 + ultra-low-latency
-tuning, CBR with a one-frame VBV at a nominal 60 fps, no B-frames, AUD before each frame,
-SPS/PPS before each IDR. `gpu_enc_frame` is synchronous (Linux NVENC has no async mode).
+Plus the CUDA toolkit, for its headers. Install only the toolkit, not the `cuda` or
+`cuda-drivers` packages, which would replace the NVIDIA driver:
 
 ```sh
-build/audio [--seconds 5]   # audio capture: samples/s and peak level
+wget https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/x86_64/cuda-keyring_1.1-1_all.deb
+sudo dpkg -i cuda-keyring_1.1-1_all.deb && sudo apt update
+sudo apt install cuda-toolkit-13-4     # found in /usr/local/cuda, or meson setup -Dcuda-toolkit=...
 ```
 
-## Tools
+```sh
+meson setup build             # once
+meson compile -C build        # localdesk, localdesk-tray, tools, tests
+meson test -C build           # unit tests
+scripts/make-cert.sh          # once: CA + cert for <hostname>.local in ~/.config/localdesk
+sudo meson install -C build   # into /usr/local/bin
+```
+
+`scripts/make-deb.sh` builds the package into `dist/`.
+
+## Development
+
+- `build/localdesk [options]` runs from the build directory.
+- `cd web && npm run dev` serves the client on `https://<hostname>.local:8444` with reload on
+  save; run the server with `--web-port 0` so it doesn't serve its own copy.
+- `cd web && npm test` runs the jitter buffer tests; `build/tests [filter]` runs C++ tests directly.
+
+Tools, built next to the server:
 
 ```sh
-meson test -C build                                   # unit tests (build/tests [name filter] runs them directly)
-cd web && npm test                                    # jitter buffer tests
-build/h264-split test-data/test.h264
-build/hls-mux test-data/test.h264 /tmp/hls [fps] [secs]   # HLS path offline (H.264 file + tone)
-ffmpeg -v error -i /tmp/hls/stream.m3u8 -f null -                             # ...then decode it: no output = clean
+build/grab [--seconds 5] [--png shot.png]          # capture only: format, modifier, fps
+build/encode [--seconds 10] [--out screen.h264]    # capture + NVENC: encode time, bitrate
+build/audio [--seconds 5]                          # audio capture: samples/s, peak level
+build/h264-split test-data/test.h264               # Annex B splitter
+build/hls-mux test-data/test.h264 /tmp/hls         # TV stream offline (H.264 file + tone)
+ffmpeg -v error -i /tmp/hls/stream.m3u8 -f null -  # ...then decode it: no output = clean
+```
+
+The tray images above are generated with made-up data: `localdesk-tray --screenshot
+docs/tray-window.png`, and `build/tests manual_dump_icons` (icons as PPM in `/tmp/localdesk-icons`).
+
+### Layout
+
+```
+src/proto       wire format (frame header, control messages), shared with web/src/protocol.ts
+src/transport   WebTransport (ngtcp2 + own HTTP/3 layer) and WebSocket (OpenSSL) on one port, HTTP parser
+src/server      the localdesk binary: CLI, sources (screen, file, fake), send loop, page, status socket, TV
+src/capture     GNOME portal + PipeWire screen capture into CUDA; PipeWire audio capture
+src/gpu         C library: EGL, GL, CUDA driver API, NVENC
+src/hls         TV stream: AAC, audio timeline, MPEG-TS muxer, segments + playlist
+src/tray        localdesk-tray: StatusNotifierItem + dbusmenu over GDBus, GTK4 window
+src/h264        Annex B splitter
+src/common      logging, thread plumbing, file descriptors, files, sockets
+web/            Vite + TypeScript client: jitter buffer → WebCodecs → canvas
+tools/, tests/  development tools, unit tests
 ```
 
 ## License
