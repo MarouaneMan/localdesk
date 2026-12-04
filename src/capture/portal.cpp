@@ -9,8 +9,10 @@
 #include <atomic>
 #include <format>
 #include <functional>
+#include <thread>
 
 #include "common/log.h"
+#include "common/sync.h"
 #include "common/util.h"
 
 namespace ld::capture {
@@ -158,46 +160,103 @@ std::string size_text(const std::optional<std::pair<int, int>>& s) {
 
 }  // namespace
 
+enum class EventKind { Move, Click };
+struct Event {
+    EventKind kind;
+    Button button;
+    double x, y;
+};
+
+// Pointer events go to the portal from one worker thread, one call at a time, each waiting for
+// its reply: the portal may handle concurrent calls out of order, and a button release handled
+// before its press leaves the button held down for the whole desktop. Callers only queue, so a
+// send loop never waits on D-Bus.
 struct Remote {
     GDBusConnection* bus;
     std::string session;
     uint32_t node_id;
     // Stream size in the compositor's (logical) pixels: the space of absolute motion.
     double width, height;
+    Channel<Event> events;
+    std::thread worker;
 
     Remote(GDBusConnection* b, std::string s, uint32_t node, double w, double h)
         : bus(b), session(std::move(s)), node_id(node), width(w), height(h) {
         g_object_ref(bus);
-    }
-    ~Remote() { g_object_unref(bus); }
-
-    // Fire and forget: no reply is waited for, so the caller (a send loop) never blocks.
-    // Messages on one connection keep their order.
-    void notify(const char* method, GVariant* args) const {
-        g_dbus_connection_call(bus, DEST, PATH, REMOTE, method, args, nullptr, G_DBUS_CALL_FLAGS_NONE, -1, nullptr,
-                               nullptr, nullptr);
+        worker = std::thread([this] { run(); });
     }
 
-    void move_to(double x, double y) const {
-        notify("NotifyPointerMotionAbsolute",
-               g_variant_new("(oa{sv}udd)", session.c_str(), nullptr, node_id, std::clamp(x, 0.0, 1.0) * width,
-                             std::clamp(y, 0.0, 1.0) * height));
+    ~Remote() {
+        events.close();
+        worker.join();
+        g_object_unref(bus);
     }
 
-    void button(int code, bool pressed) const {
-        notify("NotifyPointerButton", g_variant_new("(oa{sv}iu)", session.c_str(), nullptr, code, pressed ? 1u : 0u));
+    Remote(const Remote&) = delete;
+    Remote& operator=(const Remote&) = delete;
+
+    void run() {
+        std::optional<Event> next;
+        for (;;) {
+            Event ev;
+            if (next) {
+                ev = *std::exchange(next, std::nullopt);
+            } else if (auto e = events.pop()) {
+                ev = *e;
+            } else {
+                return;  // closed
+            }
+            // Skip to the newest move; keep whatever came after it for the next round.
+            while (ev.kind == EventKind::Move) {
+                auto e = events.try_pop();
+                if (!e) break;
+                if (e->kind == EventKind::Move) {
+                    ev = *e;
+                } else {
+                    next = e;
+                    break;
+                }
+            }
+            try {
+                apply(ev);
+            } catch (const std::exception& e) {
+                log::warn(TARGET, "pointer input failed: {}", e.what());
+            }
+        }
+    }
+
+    void call(const char* method, GVariant* args) {
+        GError* err = nullptr;
+        GVariant* r = g_dbus_connection_call_sync(bus, DEST, PATH, REMOTE, method, args, nullptr, G_DBUS_CALL_FLAGS_NONE, -1,
+                                                  nullptr, &err);
+        if (!r) fail_gerror(method, err);
+        g_variant_unref(r);
+    }
+
+    void button(int code, bool pressed) {
+        call("NotifyPointerButton", g_variant_new("(oa{sv}iu)", session.c_str(), nullptr, code, pressed ? 1u : 0u));
+    }
+
+    void apply(const Event& ev) {
+        call("NotifyPointerMotionAbsolute", g_variant_new("(oa{sv}udd)", session.c_str(), nullptr, node_id,
+                                                          std::clamp(ev.x, 0.0, 1.0) * width, std::clamp(ev.y, 0.0, 1.0) * height));
+        if (ev.kind != EventKind::Click) return;
+        // Linux input event codes: BTN_LEFT, BTN_RIGHT.
+        int code = ev.button == Button::Left ? 0x110 : 0x111;
+        button(code, true);
+        // Once pressed, the button must come back up: try the release twice.
+        try {
+            button(code, false);
+        } catch (const std::exception& e) {
+            log::warn(TARGET, "pointer release failed, retrying: {}", e.what());
+            button(code, false);
+        }
     }
 };
 
-void Input::move_to(double x, double y) const { remote_->move_to(x, y); }
+void Input::move_to(double x, double y) const { remote_->events.push({EventKind::Move, Button::Left, x, y}); }
 
-void Input::click(Button button, double x, double y) const {
-    // Linux input event codes: BTN_LEFT, BTN_RIGHT.
-    int code = button == Button::Left ? 0x110 : 0x111;
-    remote_->move_to(x, y);
-    remote_->button(code, true);
-    remote_->button(code, false);
-}
+void Input::click(Button button, double x, double y) const { remote_->events.push({EventKind::Click, button, x, y}); }
 
 std::unique_ptr<Portal> Portal::open(bool input) {
     std::unique_ptr<Portal> p(new Portal);

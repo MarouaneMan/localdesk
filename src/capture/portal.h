@@ -23,7 +23,7 @@ enum class Button { Left, Right };
 struct Remote;
 
 // Pointer input into the shared monitor. Cheap to copy, callable from any thread; events are
-// sent without waiting for the portal's reply.
+// queued and sent in order by a worker thread, so callers never wait for the portal.
 class Input {
 public:
     explicit Input(std::shared_ptr<Remote> r) : remote_(std::move(r)) {}
