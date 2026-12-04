@@ -79,7 +79,7 @@ transport = static_library(
 )
 transport_dep = declare_dependency(link_with: transport, dependencies: [common_dep, openssl, ngtcp2, ngtcp2_crypto, nghttp3])
 
-# The C side of the GPU path is compiled strictly, as build.rs did.
+# The C side of the GPU path is compiled strictly.
 gpu_c = static_library(
   'gpu_c',
   'src/gpu/gpu.c',
