@@ -242,8 +242,9 @@ private:
         std::vector<std::shared_ptr<Wakeup>> out;
         std::erase_if(subs_, [&](const std::weak_ptr<Wakeup>& w) {
             auto s = w.lock();
-            if (s) out.push_back(std::move(s));
-            return !s;
+            if (!s) return true;
+            out.push_back(std::move(s));
+            return false;
         });
         return out;
     }

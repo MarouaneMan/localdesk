@@ -187,6 +187,7 @@ test_exe = executable(
   'tests/test_hls.cpp',
   'tests/test_http.cpp',
   'tests/test_status.cpp',
+  'tests/test_sync.cpp',
   'tests/test_tray.cpp',
   'src/server/status.cpp',
   'src/server/web.cpp',
