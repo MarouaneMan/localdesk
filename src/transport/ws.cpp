@@ -25,6 +25,8 @@
 #include <cstring>
 #include <deque>
 #include <format>
+#include <mutex>
+#include <utility>
 
 #include "common/log.h"
 #include "transport/http.h"
@@ -43,6 +45,9 @@ constexpr size_t MAX_MESSAGE = 64 * 1024;
 // TLS record size: a frame's first record carries its headers and the start of its payload in
 // one buffer, the rest is written from the shared payload without a copy.
 constexpr size_t RECORD = 16384;
+// The socket counts as writable only when less than this is still unsent in the kernel
+// (TCP_NOTSENT_LOWAT), so "sent" means on its way, not parked in a large socket buffer.
+constexpr int NOTSENT_LOWAT = 16384;
 // Pongs and close replies waiting to be written. A client that pings faster than it reads
 // would otherwise grow this without bound.
 constexpr size_t MAX_REPLIES = 16;
@@ -84,18 +89,24 @@ public:
     }
 
     const char* kind() const override { return "WebSocket"; }
+    bool busy() const override { return !dead_ && pending_ > 0; }
+    void set_ready_wakeup(std::shared_ptr<Wakeup> w) override {
+        std::lock_guard lock(ready_m_);
+        ready_wake_ = std::move(w);
+    }
     Controls controls() override { return controls_; }
 
     void send_frame(const proto::FrameHeader& header, const Bytes& payload, Clock::duration hold) override {
         // One binary message: WebSocket header, frame header, payload.
         auto h = header.encode();
-        Out o{.hold = hold, .body = payload};
+        Out o{.hold = hold, .frame = true, .body = payload};
         o.head.reserve(RECORD);
         frame_header(o.head, 0x2, h.size() + payload->size());
         o.head.insert(o.head.end(), h.begin(), h.end());
         o.body_off = std::min(payload->size(), RECORD - o.head.size());
         o.head.insert(o.head.end(), payload->begin(), payload->begin() + ptrdiff_t(o.body_off));
         if (dead_) fail("WebSocket closed");
+        pending_++;
         switch (frames_.push_for(std::move(o), STALLED)) {
             case PushResult::Ok: wake_.notify(); return;
             case PushResult::Closed: fail("WebSocket closed");
@@ -109,6 +120,7 @@ private:
     // Bytes to write: `head`, then body[body_off..].
     struct Out {
         Clock::duration hold{};
+        bool frame = false;  // a video frame (counted in pending_), not a pong or close
         std::vector<uint8_t> head;
         Bytes body;
         size_t body_off = 0;
@@ -136,6 +148,7 @@ private:
         dead_ = true;
         frames_.close();  // makes the next send_frame fail
         controls_->close();
+        ready();
     }
 
     void loop() {
@@ -146,6 +159,7 @@ private:
         Clock::time_point held_until{};
         bool closing = false;  // close frame queued: end once it's out
         bool want_write_for_read = false;  // SSL_read needs the socket writable
+        int undrained = 0;  // frames fully written, waiting for the kernel's unsent bytes to drop
         std::vector<uint8_t> in;
         uint8_t buf[16384];
 
@@ -182,6 +196,7 @@ private:
             while (out) {
                 auto next = out->next();
                 if (next.empty()) {
+                    if (out->frame) undrained++;
                     out.reset();
                     written = true;
                     break;
@@ -222,7 +237,7 @@ private:
             if (!replies_.empty() && !out) continue;
 
             pollfd p[2] = {{fd, POLLIN, 0}, {wake_.get(), POLLIN, 0}};
-            if (out || want_write_for_read) p[0].events |= POLLOUT;
+            if (out || want_write_for_read || undrained) p[0].events |= POLLOUT;
             int timeout = -1;
             if (held) {
                 auto left = std::chrono::ceil<std::chrono::milliseconds>(held_until - Clock::now()).count();
@@ -231,7 +246,18 @@ private:
             if (poll(p, 2, timeout) < 0 && errno != EINTR) fail_errno("poll");
             if (p[1].revents & POLLIN) wake_.clear();
             want_write_for_read = false;
+            // Writable with nothing left to write: the kernel's unsent backlog is under
+            // NOTSENT_LOWAT, so those frames are on their way.
+            if (undrained && !out && (p[0].revents & POLLOUT)) {
+                pending_ -= std::exchange(undrained, 0);
+                ready();
+            }
         }
+    }
+
+    void ready() {
+        std::lock_guard lock(ready_m_);
+        if (ready_wake_) ready_wake_->notify();
     }
 
     // Takes complete frames out of `in`. False once the client sent a close frame.
@@ -321,6 +347,9 @@ private:
     std::vector<uint8_t> message_;              // a fragmented message being put together
     bool text_ = false;
     std::atomic<bool> dead_{false};
+    std::atomic<int> pending_{0};  // frames queued, being written or not yet drained
+    std::mutex ready_m_;
+    std::shared_ptr<Wakeup> ready_wake_;
     EventFd wake_;  // send_frame and the destructor wake the I/O thread
     std::thread thread_;
 };
@@ -333,6 +362,8 @@ public:
     std::unique_ptr<Session> establish() override {
         int one = 1;
         setsockopt(fd_.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        int lowat = NOTSENT_LOWAT;
+        setsockopt(fd_.get(), IPPROTO_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof lowat);
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(HANDSHAKE_TIMEOUT);
         tls::set_timeouts(fd_.get(), ms, ms);
         auto stream = std::make_unique<tls::TlsStream>(ctx_, std::move(fd_));

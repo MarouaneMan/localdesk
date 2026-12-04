@@ -26,10 +26,10 @@
 
 namespace ld::transport {
 
-// A client that grants no new stream (WebTransport) or reads nothing (WebSocket) for this
-// long has stopped reading (e.g. a locked phone that still answers keep-alives): send_frame
-// fails so the session ends.
-inline constexpr auto STALLED = std::chrono::seconds(2);
+// A client that grants no new stream (WebTransport) or doesn't take a frame (WebSocket) for
+// this long has stopped reading (e.g. a locked phone that still answers keep-alives): the
+// session ends. Shorter pauses (a Wi-Fi hiccup) only skip frames.
+inline constexpr auto STALLED = std::chrono::seconds(10);
 
 using Controls = std::shared_ptr<Channel<proto::ControlMsg>>;
 
@@ -48,6 +48,13 @@ public:
     // `hold` delays the write (testing late frames). Throws when the connection is gone or the
     // client stopped reading for STALLED.
     virtual void send_frame(const proto::FrameHeader& header, const Bytes& payload, Clock::duration hold) = 0;
+    // True while the last frame is still on its way out. The send loop then encodes nothing:
+    // the next frame it sends is the newest picture, never a backlog. WebSocket: until the
+    // frame is written and the kernel has little of it left unsent. WebTransport: never (each
+    // frame has its own stream and QUIC flow control).
+    virtual bool busy() const { return false; }
+    // `w` is poked when busy() turns false (or the connection ends).
+    virtual void set_ready_wakeup(std::shared_ptr<Wakeup>) {}
 
 protected:
     SockAddr remote_;

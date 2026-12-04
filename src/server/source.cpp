@@ -45,12 +45,14 @@ void stream_session(transport::Session& session, Source& source, const Options& 
     auto remote = session.remote().to_string();
     auto control = session.controls();
     control->set_wakeup(wake);
+    session.set_ready_wakeup(wake);
     source.attach(wake);
 
     bool keyframe_wanted = false;
     std::optional<Clock::time_point> last_forced;
     uint32_t seq = 0;
     auto last_log = Clock::now();
+    std::optional<Clock::time_point> busy_since;
     while (!stop) {
         // Control messages first: they're small and a click shouldn't wait for a frame.
         while (auto msg = control->try_pop()) {
@@ -81,6 +83,22 @@ void stream_session(transport::Session& session, Source& source, const Options& 
             keyframe_wanted = false;
             last_forced = Clock::now();
         }
+
+        // The last frame is still going out: encode nothing now. When it's gone, poll() gives
+        // the newest picture, so a slow link gets fewer frames, never old ones.
+        if (session.busy()) {
+            auto now = Clock::now();
+            if (!busy_since) busy_since = now;
+            if (now - *busy_since >= transport::STALLED) {
+                fail(std::format("client took no frame for {}s (seq {})",
+                                 std::chrono::duration_cast<std::chrono::seconds>(transport::STALLED).count(), seq));
+            }
+            auto until = *busy_since + transport::STALLED;
+            if (keyframe_wanted && gap_end) until = std::min(until, *gap_end);
+            wake->wait_until(until);
+            continue;
+        }
+        busy_since.reset();
 
         if (auto frame = source.poll()) {
             proto::FrameHeader header{frame->keyframe, seq, now_us(), uint32_t(frame->payload->size())};
