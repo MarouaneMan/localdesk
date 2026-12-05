@@ -131,8 +131,14 @@ Window::Window(GtkApplication* app, Hub& hub) : hub_(hub) {
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll_), view_);
     gtk_widget_set_vexpand(scroll_, TRUE);
     gtk_widget_add_css_class(scroll_, "frame");
+    gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll_), 120);
     gtk_box_append(GTK_BOX(root), scroll_);
-    gtk_window_set_child(GTK_WINDOW(win_), root);
+    // A window shorter than all this (a small screen, a half-tiled window) scrolls instead of
+    // cutting off the bottom.
+    GtkWidget* outer = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(outer), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(outer), root);
+    gtk_window_set_child(GTK_WINDOW(win_), outer);
 
     g_signal_connect(toggle_, "clicked", G_CALLBACK(+[](GtkButton*, gpointer self) {
                          auto& hub = static_cast<Window*>(self)->hub_;
