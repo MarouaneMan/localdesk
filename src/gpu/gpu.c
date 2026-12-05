@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "internal.h"
+#include "cuda_dl.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -147,6 +148,11 @@ static int create_slots(gpu_ctx *g, uint32_t w, uint32_t h, char *err, size_t er
 gpu_ctx *gpu_open(int verbose, uint32_t width, uint32_t height, char *err, size_t errlen) {
     if ((!width) != (!height) || width > 8192 || height > 8192) {
         seterr(err, errlen, "bad output size %ux%u", width, height);
+        return NULL;
+    }
+    char why[200];
+    if (ld_cuda_load(why, sizeof why)) {
+        seterr(err, errlen, "no NVIDIA driver (libcuda.so.1: %s)", why);
         return NULL;
     }
     gpu_ctx *g = calloc(1, sizeof *g);

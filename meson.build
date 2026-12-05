@@ -34,11 +34,11 @@ pixbuf = dependency('gdk-pixbuf-2.0')
 wayland_client = dependency('wayland-client')
 wayland_scanner = find_program('wayland-scanner')
 
-# CUDA headers (toolkit) and libcuda (driver). nvEncodeAPI.h comes from libffmpeg-nvenc-dev
-# (/usr/include/ffnvcodec); libnvidia-encode.so.1 is opened at runtime with dlopen.
+# CUDA headers (toolkit). nvEncodeAPI.h comes from libffmpeg-nvenc-dev (/usr/include/ffnvcodec).
+# The driver's libcuda.so.1 and libnvidia-encode.so.1 are opened at runtime with dlopen, so the
+# binary also starts on PCs without NVIDIA.
 cuda_toolkit = get_option('cuda-toolkit')
 cuda_inc = include_directories(cuda_toolkit / 'include')
-libcuda = cc.find_library('cuda')
 libdl = cc.find_library('dl')
 
 inc = include_directories('src')
@@ -84,6 +84,7 @@ gpu_c = static_library(
   'gpu_c',
   'src/gpu/gpu.c',
   'src/gpu/enc.c',
+  'src/gpu/cuda_dl.c',
   include_directories: cuda_inc,
   c_args: ['-Werror', '-Wno-unused-parameter'],
   dependencies: [egl],
@@ -93,9 +94,9 @@ gpu = static_library(
   'src/gpu/gpu.cpp',
   include_directories: [inc, cuda_inc],
   link_with: gpu_c,
-  dependencies: [common_dep, egl, libcuda, libdl],
+  dependencies: [common_dep, egl, libdl],
 )
-gpu_dep = declare_dependency(link_with: gpu, include_directories: cuda_inc, dependencies: [common_dep, egl, libcuda, libdl])
+gpu_dep = declare_dependency(link_with: gpu, include_directories: cuda_inc, dependencies: [common_dep, egl, libdl])
 
 capture = static_library(
   'capture',
