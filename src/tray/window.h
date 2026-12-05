@@ -41,6 +41,7 @@ private:
     guint timer_ = 0;
     std::vector<Choice> choices_;
     GtkWidget* in_use_ = nullptr;  // "in use: NVENC"
+    bool follow_ = true;           // the log view follows new lines
     bool syncing_ = false;         // refresh() setting the toggles: not a click
 };
 

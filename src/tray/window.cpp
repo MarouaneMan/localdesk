@@ -132,6 +132,25 @@ Window::Window(GtkApplication* app, Hub& hub) : hub_(hub) {
     gtk_widget_set_vexpand(scroll_, TRUE);
     gtk_widget_add_css_class(scroll_, "frame");
     gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(scroll_), 120);
+    // Follow new lines while the view is at the bottom. Decided when the position changes, not
+    // per line: a scroll only happens at the next layout, so during a burst of lines the view
+    // isn't at the bottom yet when the next one arrives. Lines added below don't move the
+    // position, so only a scroll (the user's, or ours to the end) changes this.
+    g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll_)), "value-changed",
+                     G_CALLBACK(+[](GtkAdjustment* adj, gpointer self) {
+                         static_cast<Window*>(self)->follow_ = gtk_adjustment_get_value(adj) + gtk_adjustment_get_page_size(adj) >=
+                                                               gtk_adjustment_get_upper(adj) - 4.0;
+                     }),
+                     this);
+    // GtkTextView measures new lines lazily, so the log keeps growing after the scroll to the
+    // end: stay at the bottom while following.
+    g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll_)), "changed",
+                     G_CALLBACK(+[](GtkAdjustment* adj, gpointer self) {
+                         if (static_cast<Window*>(self)->follow_) {
+                             gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
+                         }
+                     }),
+                     this);
     gtk_box_append(GTK_BOX(root), scroll_);
     // A window shorter than all this (a small screen, a half-tiled window) scrolls instead of
     // cutting off the bottom.
@@ -268,8 +287,6 @@ void Window::refresh() {
 }
 
 void Window::append(const std::string& line) {
-    GtkAdjustment* adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroll_));
-    bool at_end = gtk_adjustment_get_value(adj) + gtk_adjustment_get_page_size(adj) >= gtk_adjustment_get_upper(adj) - 4.0;
     insert(line);
     GtkTextBuffer* buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(view_));
     int excess = gtk_text_buffer_get_line_count(buffer) - VIEW_LINES;
@@ -278,7 +295,7 @@ void Window::append(const std::string& line) {
         gtk_text_buffer_get_start_iter(buffer, &start);
         if (gtk_text_buffer_get_iter_at_line(buffer, &cut, excess)) gtk_text_buffer_delete(buffer, &start, &cut);
     }
-    if (at_end) gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(view_), end_);
+    if (follow_) gtk_text_view_scroll_mark_onscreen(GTK_TEXT_VIEW(view_), end_);
 }
 
 void Window::insert(const std::string& line) {
