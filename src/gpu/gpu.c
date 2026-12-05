@@ -390,7 +390,9 @@ int gpu_import(gpu_ctx *g, const gpu_dmabuf *in, gpu_frame *out, char *err, size
 
     // Pick a slot that is neither the latest frame nor held by a reader.
     pthread_mutex_lock(&g->mu);
-    if (g->native && (g->slot_w != in->width || g->slot_h != in->height)) {
+    // NV12 (4:2:0) needs an even size: an odd screen size loses its last row or column.
+    uint32_t want_w = in->width & ~1u, want_h = in->height & ~1u;
+    if (g->native && (g->slot_w != want_w || g->slot_h != want_h)) {
         for (int i = 0; i < GPU_SLOTS; i++) {
             if (g->slots[i].locks) {
                 pthread_mutex_unlock(&g->mu);
@@ -398,7 +400,7 @@ int gpu_import(gpu_ctx *g, const gpu_dmabuf *in, gpu_frame *out, char *err, size
             }
         }
         destroy_slots(g);
-        if (create_slots(g, in->width, in->height, err, errlen)) {
+        if (create_slots(g, want_w, want_h, err, errlen)) {
             pthread_mutex_unlock(&g->mu);
             return GPU_ERR;
         }

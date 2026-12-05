@@ -74,10 +74,11 @@ MemSlots::Written MemSlots::write(const uint8_t* src, uint32_t width, uint32_t h
     int slot = -1;
     {
         std::lock_guard lock(mu_);
-        if (native_ && (w_ != width || h_ != height)) {
+        // NV12 (4:2:0) needs an even size: an odd screen size is scaled down by a pixel.
+        if (native_ && (w_ != (width & ~1u) || h_ != (height & ~1u))) {
             for (auto& s : slots_)
                 if (s.locks) return {.busy = true};  // resized while a reader holds a slot
-            resize(width, height);
+            resize(width & ~1u, height & ~1u);
         }
         for (int i = 0; i < SLOTS && slot < 0; i++)
             if (i != latest_ && slots_[i].locks == 0) slot = i;
