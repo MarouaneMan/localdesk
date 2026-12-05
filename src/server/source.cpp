@@ -211,8 +211,10 @@ constexpr auto IDR_INTERVAL = std::chrono::seconds(10);
 
 class ScreenSource final : public Source {
 public:
-    ScreenSource(gpu::Gpu gpu, capture::Frames frames, uint32_t bitrate)
-        : gpu_(std::move(gpu)), frames_(std::move(frames)), encoder_(gpu_, gpu::EncoderConfig::low_latency(bitrate), IDR_INTERVAL) {
+    ScreenSource(video::Slots slots, capture::Frames frames, uint32_t bitrate)
+        : slots_(std::move(slots)),
+          frames_(std::move(frames)),
+          encoder_(slots_->open_encoder(video::EncoderConfig::low_latency(bitrate), IDR_INTERVAL)) {
         seen_ = frames_->version();
     }
 
@@ -231,18 +233,18 @@ public:
         }
         seen_ = version;
         // The newest slot, which may be newer than the notification; that's fine.
-        auto frame = gpu_.lock_latest();
+        auto frame = slots_->lock_latest();
         if (!frame) return std::nullopt;
-        // Synchronous NVENC call (a few ms); the slot is unlocked when `frame` goes.
-        auto packet = encoder_.encode(*frame, idr_now_);
+        // Synchronous encode (a few ms); the slot is unlocked when `frame` goes.
+        auto packet = encoder_->encode(*frame, idr_now_);
         idr_now_ = false;
         return Frame{packet.keyframe, packet.data};
     }
 
 private:
-    gpu::Gpu gpu_;
+    video::Slots slots_;
     capture::Frames frames_;
-    gpu::Encoder encoder_;
+    std::unique_ptr<video::Encoder> encoder_;
     uint64_t seen_ = 0;
     bool idr_now_ = true;
 };
@@ -268,8 +270,8 @@ std::unique_ptr<Source> file_source(std::shared_ptr<const Clip> clip, uint32_t f
     return std::make_unique<FileSource>(std::move(clip), fps);
 }
 
-std::unique_ptr<Source> screen_source(gpu::Gpu gpu, capture::Frames frames, uint32_t bitrate) {
-    return std::make_unique<ScreenSource>(std::move(gpu), std::move(frames), bitrate);
+std::unique_ptr<Source> screen_source(video::Slots slots, capture::Frames frames, uint32_t bitrate) {
+    return std::make_unique<ScreenSource>(std::move(slots), std::move(frames), bitrate);
 }
 
 }  // namespace ld::server

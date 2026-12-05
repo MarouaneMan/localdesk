@@ -59,8 +59,8 @@ struct Stats {
 
 }  // namespace
 
-Hls::Hls(gpu::Gpu gpu, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg)
-    : gpu_(std::move(gpu)), frames_(std::move(frames)), status_(std::move(status)), cfg_(cfg), playlist_(LISTED, SEGMENT_SECS), last_request_(Clock::now()) {}
+Hls::Hls(video::Slots slots, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg)
+    : slots_(std::move(slots)), frames_(std::move(frames)), status_(std::move(status)), cfg_(cfg), playlist_(LISTED, SEGMENT_SECS), last_request_(Clock::now()) {}
 
 Hls::~Hls() { shutdown(); }
 
@@ -232,8 +232,8 @@ void Hls::run_pipeline(const std::atomic<bool>& stop) {
         log::warn(TARGET, "tv: no audio: {}", e.what());
     }
     hls::AudioTrack track(capture::SAMPLE_RATE, cfg_.audio_bitrate);
-    gpu::Encoder encoder(gpu_, gpu::EncoderConfig::quality(cfg_.cq, cfg_.max_bitrate, cfg_.fps),
-                         std::chrono::nanoseconds::max());  // IDRs come from the segment grid below
+    auto encoder = slots_->open_encoder(video::EncoderConfig::quality(cfg_.cq, cfg_.max_bitrate, cfg_.fps),
+                                       std::chrono::nanoseconds::max());  // IDRs come from the segment grid below
     hls::Segmenter segmenter(int64_t(SEGMENT_SECS) * hls::CLOCK);
     uint64_t gop = fps * SEGMENT_SECS;
 
@@ -259,7 +259,7 @@ void Hls::run_pipeline(const std::atomic<bool>& stop) {
         }
         for (auto& [pts, frame] : track.fill(std::chrono::duration_cast<hls::Micros>(now))) segmenter.audio(pts, frame);
 
-        auto frame = gpu_.lock_latest();
+        auto frame = slots_->lock_latest();
         if (!frame) continue;  // nothing captured yet
         // An IDR in the first frame of each segment-long window of the grid (also when that exact
         // slot was skipped).
@@ -277,7 +277,7 @@ void Hls::run_pipeline(const std::atomic<bool>& stop) {
         if (last_pts) pts = std::max(pts, *last_pts + tick / 2);
         last_pts = pts;
         last_seq = frame->seq();
-        auto packet = encoder.encode(*frame, key);
+        auto packet = encoder->encode(*frame, key);
         frame.reset();
         stats.frame(idx, packet.data->size(), packet.encode_ms);
         if (auto seg = segmenter.video(pts, packet.keyframe, *packet.data)) {

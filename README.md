@@ -15,7 +15,11 @@ Everything stays on your network: no account, no cloud, nothing sent outside you
 
 ## What you need
 
-- A Linux PC with **GNOME** (Ubuntu's default desktop) and an **NVIDIA graphics card**.
+- A Linux PC with **GNOME** (Ubuntu's default desktop). With an **NVIDIA graphics card**
+  (and its proprietary driver) the video is encoded on the card and costs almost no CPU.
+  Without one, LocalDesk encodes on the processor with FFmpeg's x264 (installed with the
+  package): about one core at 1080p; `--size 1280x720` halves that. Intel/AMD hardware
+  encoding (VAAPI) is available with `--encoder vaapi`.
 - **Ubuntu 26.04** or newer for the ready-made package.
 - A phone with a recent browser. Tested on iPhone; Android with Chrome should work but is
   untested.
@@ -91,7 +95,6 @@ http://<your-pc-ip>:8080/tv.m3u
 | Red | Something went wrong (see **Status and logs…**) |
 
 A number on the icon counts viewers. The menu can also start LocalDesk when you log in.
-**Status and logs…** (or a double click) opens the window above.
 
 ## Options
 
@@ -102,6 +105,8 @@ localdesk --view-only            # the phone can watch but not control the PC
 localdesk --hls-fps 50           # TV stream at 50 fps (better for European football)
 localdesk --hls-port 0           # no TV stream
 localdesk --bitrate 8000000      # less bandwidth for the phone (default 16 Mbit/s)
+localdesk --size 1280x720        # smaller picture: less CPU without NVIDIA
+localdesk --encoder x264         # nvenc, vaapi or x264 (default auto: nvenc if it works, else x264)
 localdesk --help                 # everything else
 ```
 
@@ -120,6 +125,12 @@ localdesk --help                 # everything else
   sudo systemctl restart NetworkManager
   ```
 
+- **"no H.264 encoder works on this PC":** the message lists why each one failed. Without an
+  NVIDIA card, install FFmpeg's libraries: `sudo apt install libavcodec62 libswscale9`. For
+  Intel/AMD hardware encoding also install `va-driver-all`.
+- **Laptop with Intel/AMD graphics and an NVIDIA card: no picture, or an error once you
+  accept the screen sharing:** the screen may live on the Intel/AMD graphics, where the NVIDIA
+  encoder can't always read it. Run `localdesk --encoder x264`.
 - **Anything else:** the log is in **Status and logs…**, and in
   `~/.local/state/localdesk/localdesk.log`.
 

@@ -39,10 +39,10 @@ std::unique_ptr<Capture> Capture::start(const Options& opts) {
     c->format_ = std::make_shared<Watch<std::optional<StreamFormat>>>();
     c->quit_ = std::make_shared<QuitSignal>();
 
-    auto ready = std::make_shared<std::promise<gpu::Gpu>>();
-    auto gpu = ready->get_future();
-    StreamSetup setup{fd, c->portal_->node_id(), opts.verbose, opts.size, c->frames_, c->format_, c->quit_,
-                      [ready](gpu::Gpu g) { ready->set_value(std::move(g)); }};
+    auto ready = std::make_shared<std::promise<video::Slots>>();
+    auto slots = ready->get_future();
+    StreamSetup setup{fd, c->portal_->node_id(), opts.verbose, opts.size, opts.backend, c->frames_, c->format_, c->quit_,
+                      [ready](video::Slots s) { ready->set_value(std::move(s)); }};
     auto* error = &c->error_;
     auto frames = c->frames_;
     c->thread_ = std::thread([setup = std::move(setup), ready, error, frames] {
@@ -61,7 +61,7 @@ std::unique_ptr<Capture> Capture::start(const Options& opts) {
         frames->close();
     });
     try {
-        c->gpu_ = gpu.get();
+        c->slots_ = slots.get();
     } catch (...) {
         // The thread exited before it was ready; its exception says why.
         c->thread_.join();

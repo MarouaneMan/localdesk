@@ -36,6 +36,7 @@ struct Args {
     std::string file = "test-data/test.h264";
     uint32_t bitrate = 16'000'000;
     std::string size = "1920x1080";
+    std::string encoder = "auto";
     bool view_only = false;
     uint16_t hls_port = 8080;
     uint32_t hls_fps = 60;
@@ -79,11 +80,16 @@ int main(int argc, char** argv) {
     app.add_option("--bitrate", a.bitrate, "`--source screen`: CBR bitrate in bit/s")->capture_default_str();
     app.add_option("--size", a.size, "`--source screen`: frame size, or \"native\" for the screen's size (no scaling)")
         ->capture_default_str();
+    app.add_option("--encoder", a.encoder,
+                   "`--source screen`: H.264 encoder. auto: nvenc (NVIDIA) if it works, else x264 (CPU, through FFmpeg). "
+                   "vaapi (Intel/AMD hardware, through FFmpeg) only when asked for")
+        ->check(CLI::IsMember({"auto", "nvenc", "vaapi", "x264"}))
+        ->capture_default_str();
     app.add_flag("--view-only", a.view_only, "`--source screen`: don't ask GNOME for pointer control; clients can't click");
     app.add_option("--hls-port", a.hls_port, "TCP port for the TV stream (HLS over plain HTTP, with audio); 0 to turn it off. Needs --source screen")
         ->capture_default_str();
     app.add_option("--hls-fps", a.hls_fps, "TV stream frame rate (50 suits 50 fps broadcasts)")->capture_default_str();
-    app.add_option("--hls-cq", a.hls_cq, "TV stream quality target: NVENC constant quality, 1-51, lower is better")->capture_default_str();
+    app.add_option("--hls-cq", a.hls_cq, "TV stream quality target, 1-51, lower is better (NVENC cq, x264 crf, VAAPI quality)")->capture_default_str();
     app.add_option("--hls-max-bitrate", a.hls_max_bitrate, "TV stream bitrate cap in bit/s")->capture_default_str();
     app.add_option("--hls-audio-bitrate", a.hls_audio_bitrate, "TV stream AAC bitrate in bit/s")->capture_default_str();
     app.add_option("--chaos-delay-ms", a.chaos_delay_ms, "Testing: write every --chaos-every'th frame this many ms late")
@@ -141,16 +147,14 @@ int main(int argc, char** argv) {
         std::shared_ptr<const server::Clip> clip;
         if (a.source == "file") clip = server::Clip::load(a.file);
         if (a.source == "screen") {
-            capture = capture::Capture::start({false, size, !a.view_only});
-            try {
-                // Fail now, not on the first client, if NVENC can't open.
-                gpu::Encoder::check(capture->gpu(), gpu::EncoderConfig::low_latency(a.bitrate));
-                if (a.hls_port != 0) gpu::Encoder::check(capture->gpu(), gpu::EncoderConfig::quality(a.hls_cq, a.hls_max_bitrate, a.hls_fps));
-            } catch (...) {
-                capture->stop();
-                throw;
-            }
-            log::info(TARGET, "screen capture started: {}, {} bit/s", size.to_string(), a.bitrate);
+            // Before the share dialog, and with every setting used later, so a missing driver or
+            // library shows now and not on the first client.
+            std::vector<video::EncoderConfig> configs{video::EncoderConfig::low_latency(a.bitrate)};
+            if (a.hls_port != 0) configs.push_back(video::EncoderConfig::quality(a.hls_cq, a.hls_max_bitrate, a.hls_fps));
+            auto choice = video::choose(video::parse_backend(a.encoder), configs);
+            auto backend = choice.backend;
+            capture = capture::Capture::start({false, size, !a.view_only, backend});
+            log::info(TARGET, "screen capture started: {}, {} bit/s, {}", size.to_string(), a.bitrate, video::name(backend));
         }
         server::Options opts;
         if (capture) opts.input = capture->input();
@@ -172,7 +176,7 @@ int main(int argc, char** argv) {
             log::info(TARGET, "TV stream off: it needs --source screen");
         } else if (a.hls_port != 0) {
             tv = std::make_shared<server::Hls>(
-                capture->gpu(), capture->frames(), status, server::HlsConfig{a.hls_port, a.hls_fps, a.hls_cq, a.hls_max_bitrate, a.hls_audio_bitrate});
+                capture->slots(), capture->frames(), status, server::HlsConfig{a.hls_port, a.hls_fps, a.hls_cq, a.hls_max_bitrate, a.hls_audio_bitrate});
             tv->bind();
             log::info(TARGET, "TV: {} (starts when a player opens it)", tv->url());
             status->set_tv(tv->url());
@@ -202,8 +206,8 @@ int main(int argc, char** argv) {
             }
             auto& st = sessions.emplace_back();
             auto* s = &st;
-            std::optional<std::pair<gpu::Gpu, capture::Frames>> screen;
-            if (capture) screen = {{capture->gpu(), capture->frames()}};
+            std::optional<std::pair<video::Slots, capture::Frames>> screen;
+            if (capture) screen = {{capture->slots(), capture->frames()}};
             st.thread = std::thread([s, pending = std::move(pending), clip, screen, &opts, &a, status, main_wake]() mutable {
                 pthread_setname_np(pthread_self(), "session");
                 Defer done{[&] {

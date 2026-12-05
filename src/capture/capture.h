@@ -1,4 +1,6 @@
-// Screen capture into CUDA: GNOME ScreenCast portal → PipeWire DMA-BUFs → gpu slots.
+// Screen capture: GNOME ScreenCast portal → PipeWire → frame slots. For NVENC, DMA-BUFs scaled
+// into GPU slots (gpu/); for the FFmpeg encoders, buffers in memory converted into NV12 slots
+// in memory (ffmpeg/slots.h).
 //
 // Capture::start asks the portal for the monitor (a dialog the first time, then a saved restore
 // token), runs the PipeWire stream on its own thread and publishes the newest frame on a Watch.
@@ -15,7 +17,7 @@
 
 #include "capture/portal.h"
 #include "common/sync.h"
-#include "gpu/gpu.hpp"
+#include "video/video.h"
 
 struct spa_source;
 struct pw_loop;
@@ -23,7 +25,7 @@ struct pw_loop;
 namespace ld::capture {
 
 // The newest captured frame (already scaled to the slot size). Lock its slot with
-// Gpu::lock_latest; a newer frame may already have replaced it by then, which is fine.
+// Store::lock_latest; a newer frame may already have replaced it by then, which is fine.
 struct FrameInfo {
     int slot = -1;
     uint64_t seq = 0;
@@ -35,7 +37,7 @@ struct FrameInfo {
 struct StreamFormat {
     std::string format;
     uint32_t width = 0, height = 0;
-    uint64_t modifier = 0;
+    uint64_t modifier = 0;  // DMA-BUF only
     double max_fps = 0;  // GNOME's maximum frame rate
 };
 
@@ -53,6 +55,8 @@ struct Options {
     bool verbose = false;  // print EGL/CUDA details and the negotiation steps
     Size size;
     bool input = false;  // also ask GNOME for pointer control (RemoteDesktop portal)
+    // Who reads the frames: NVENC gets GPU slots, the others slots in memory.
+    video::Backend backend = video::Backend::Nvenc;
 };
 
 using Frames = std::shared_ptr<Watch<std::optional<FrameInfo>>>;
@@ -65,8 +69,8 @@ public:
 
     // Pointer input into the captured monitor, if Options::input was set.
     std::optional<Input> input() const { return portal_->input(); }
-    // Reader handle for the frame slots.
-    const gpu::Gpu& gpu() const { return gpu_; }
+    // The frame slots.
+    const video::Slots& slots() const { return slots_; }
     // The newest frame; closed once the capture thread has stopped.
     const Frames& frames() const { return frames_; }
     const Formats& format() const { return format_; }
@@ -78,7 +82,7 @@ private:
     Capture() = default;
     void join();
 
-    gpu::Gpu gpu_;
+    video::Slots slots_;
     Frames frames_;
     Formats format_;
     std::unique_ptr<Portal> portal_;

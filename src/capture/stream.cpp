@@ -1,6 +1,9 @@
-// The PipeWire stream, on its own thread. Offers DMA-BUF only (BGRx/BGRA with the modifiers EGL
-// can import), fixates the modifier when GNOME leaves the choice to us, and copies each frame
-// into a gpu slot (scaled to the slot size).
+// The PipeWire stream, on its own thread.
+// - NVENC: offers DMA-BUF only (BGRx/BGRA with the modifiers EGL can import), fixates the
+//   modifier when GNOME leaves the choice to us, and copies each frame into a GPU slot (scaled
+//   to the slot size).
+// - FFmpeg encoders: offers BGRx/BGRA in memory (GNOME reads the frame back for us) and converts
+//   each frame into an NV12 slot in memory.
 
 #include <pipewire/pipewire.h>
 #include <spa/buffer/buffer.h>
@@ -13,6 +16,8 @@
 #include "capture/params.h"
 #include "capture/stream.h"
 #include "common/log.h"
+#include "ffmpeg/slots.h"
+#include "video/gpu_slots.h"
 
 namespace ld::capture {
 namespace {
@@ -20,13 +25,16 @@ namespace {
 constexpr const char* TARGET = "capture::stream";
 
 struct State {
-    gpu::Importer* importer = nullptr;
+    gpu::Importer* importer = nullptr;  // NVENC path
+    ff::MemSlots* mem = nullptr;        // FFmpeg path
     pw_stream* stream = nullptr;
     pw_main_loop* loop = nullptr;
     ld_video_info info{};
     bool streaming = false;  // a fixed DMA-BUF format was negotiated
     bool first_frame = true;
     bool verbose = false;
+    uint32_t converted = 0;  // FFmpeg path: conversion time over the last frames
+    double convert_sum = 0, convert_max = 0;
     Frames frames;
     Formats format;
     std::exception_ptr error;
@@ -59,9 +67,10 @@ void on_param_changed(void* data, uint32_t id, const spa_pod* param) {
     if (!param || id != SPA_PARAM_Format) return;
     if (ld_parse_video(param, &st->info) != 0) return st->fail("could not parse the negotiated format");
     const auto& info = st->info;
-    if (!info.has_modifier) return st->fail("GNOME negotiated a format without DMA-BUF modifier");
+    if (st->importer && !info.has_modifier) return st->fail("GNOME negotiated a format without DMA-BUF modifier");
+    if (st->mem && info.has_modifier) return st->fail("GNOME negotiated DMA-BUF; we asked for memory");
 
-    if (info.fixation_required) {
+    if (st->importer && info.fixation_required) {
         // GNOME left the choice to us: offer only one modifier, then a new Format arrives. The
         // list keeps our (EGL's) order, so the first is EGL's first choice.
         uint64_t choices[64];
@@ -77,20 +86,58 @@ void on_param_changed(void* data, uint32_t id, const spa_pod* param) {
 
     StreamFormat fmt{ld_video_format_name(info.format), info.width, info.height, info.modifier,
                      double(info.max_fps_num) / double(std::max<uint32_t>(info.max_fps_denom, 1))};
-    log::info(TARGET, "negotiated {} {}x{} modifier {:#018x}, max {:.2f} fps", fmt.format, fmt.width, fmt.height,
-              fmt.modifier, fmt.max_fps);
+    if (st->importer) {
+        log::info(TARGET, "negotiated {} {}x{} modifier {:#018x}, max {:.2f} fps", fmt.format, fmt.width, fmt.height,
+                  fmt.modifier, fmt.max_fps);
+    } else {
+        log::info(TARGET, "negotiated {} {}x{} in memory, max {:.2f} fps", fmt.format, fmt.width, fmt.height, fmt.max_fps);
+    }
     st->format->set(fmt);
     st->streaming = true;
 
     uint8_t buf[256];
-    const spa_pod* pod = ld_dmabuf_buffers(buf, sizeof buf);
+    const spa_pod* pod = st->importer ? ld_dmabuf_buffers(buf, sizeof buf) : ld_shm_buffers(buf, sizeof buf);
     if (pw_stream_update_params(st->stream, &pod, 1) < 0) st->fail("update_params (buffers) failed");
 }
 
 void on_remove_buffer(void* data, pw_buffer* buf) {
     auto* st = static_cast<State*>(data);
     // fd numbers get reused by later buffers; drop our cached import.
+    if (!st->importer) return;
     if (auto fd = first_fd(buf)) st->importer->forget(*fd);
+}
+
+// FFmpeg path: one plane of BGRx/BGRA in memory, mapped by PipeWire.
+void copy_from_memory(State* st, const spa_data& d) {
+    if (d.type != SPA_DATA_MemPtr && d.type != SPA_DATA_MemFd) {
+        return st->fail(std::format("got a buffer of type {}, expected memory", d.type));
+    }
+    if (!d.data) return st->fail("buffer in memory but not mapped");
+    if (!d.chunk || (d.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) || d.chunk->size == 0) return;
+    uint32_t w = st->info.width, h = st->info.height;
+    int32_t stride = d.chunk->stride ? d.chunk->stride : int32_t(w * 4);
+    if (stride < int32_t(w * 4) || uint64_t(d.chunk->offset) + uint64_t(stride) * h > d.maxsize) {
+        return st->fail(std::format("buffer too small for {}x{}: stride {}, offset {}, size {}", w, h, stride,
+                                    d.chunk->offset, d.maxsize));
+    }
+    if (st->first_frame && st->verbose) log::info(TARGET, "first buffer: in memory, stride {}", stride);
+    st->first_frame = false;
+    try {
+        auto r = st->mem->write(static_cast<const uint8_t*>(d.data) + d.chunk->offset, w, h, uint32_t(stride),
+                                st->info.format == ld_video_format_bgra());
+        if (r.busy) return log::debug(TARGET, "all slots held by readers, frame dropped");
+        st->frames->set(FrameInfo{r.slot, r.seq, r.width, r.height, Clock::now()});
+        // Conversion cost of the frames converted, for --size decisions on slow CPUs (debug log).
+        st->convert_sum += r.convert_ms;
+        st->convert_max = std::max(st->convert_max, r.convert_ms);
+        if (++st->converted == 300) {
+            log::debug(TARGET, "converted 300 frames: {:.2f} avg / {:.2f} max ms", st->convert_sum / 300, st->convert_max);
+            st->converted = 0;
+            st->convert_sum = st->convert_max = 0;
+        }
+    } catch (const std::exception& e) {
+        st->fail(e.what());
+    }
 }
 
 void on_process(void* data) {
@@ -107,6 +154,7 @@ void on_process(void* data) {
     spa_buffer* spa = newest->buffer;
     if (!spa || spa->n_datas == 0) return;
     const spa_data& d0 = spa->datas[0];
+    if (st->mem) return copy_from_memory(st, d0);
     if (d0.type != SPA_DATA_DmaBuf) return st->fail(std::format("got a buffer of type {}, expected DMA-BUF", d0.type));
     if (!d0.chunk || (d0.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) || d0.chunk->size == 0) return;
 
@@ -150,23 +198,30 @@ void QuitSignal::request() {
 }
 
 void run_stream(const StreamSetup& setup) {
-    // The GL and CUDA contexts become current on this thread.
     std::optional<std::pair<uint32_t, uint32_t>> size;
     if (!setup.size.native) size = {{setup.size.width, setup.size.height}};
-    gpu::Importer importer(setup.verbose, size);
+    std::unique_ptr<gpu::Importer> importer;
+    std::shared_ptr<ff::MemSlots> mem;
 
     struct Offer {
         uint32_t format;
-        std::vector<uint64_t> mods;
+        std::vector<uint64_t> mods;  // empty: in memory
     };
     std::vector<Offer> offers;
-    for (auto [fmt, drm] : {std::pair{ld_video_format_bgrx(), gpu::DRM_FORMAT_XRGB8888},
-                            std::pair{ld_video_format_bgra(), gpu::DRM_FORMAT_ARGB8888}}) {
-        auto mods = importer.modifiers(drm);
-        if (setup.verbose) log::info(TARGET, "EGL modifiers for {}: {} modifiers", ld_video_format_name(fmt), mods.size());
-        if (!mods.empty()) offers.push_back({fmt, std::move(mods)});
+    if (video::on_gpu(setup.backend)) {
+        // The GL and CUDA contexts become current on this thread.
+        importer = std::make_unique<gpu::Importer>(setup.verbose, size);
+        for (auto [fmt, drm] : {std::pair{ld_video_format_bgrx(), gpu::DRM_FORMAT_XRGB8888},
+                                std::pair{ld_video_format_bgra(), gpu::DRM_FORMAT_ARGB8888}}) {
+            auto mods = importer->modifiers(drm);
+            if (setup.verbose) log::info(TARGET, "EGL modifiers for {}: {} modifiers", ld_video_format_name(fmt), mods.size());
+            if (!mods.empty()) offers.push_back({fmt, std::move(mods)});
+        }
+        if (offers.empty()) fail("EGL can't import any BGRx/BGRA modifier");
+    } else {
+        mem = ff::MemSlots::create(setup.backend, size);
+        offers = {{ld_video_format_bgrx(), {}}, {ld_video_format_bgra(), {}}};
     }
-    if (offers.empty()) fail("EGL can't import any BGRx/BGRA modifier");
 
     pw_init(nullptr, nullptr);
     pw_main_loop* loop = pw_main_loop_new(nullptr);
@@ -203,7 +258,8 @@ void run_stream(const StreamSetup& setup) {
     if (!stream) fail("pw_stream_new failed");
     Defer free_stream{[&] { pw_stream_destroy(stream); }};
 
-    st.importer = &importer;
+    st.importer = importer.get();
+    st.mem = mem.get();
     st.stream = stream;
     st.loop = loop;
     st.verbose = setup.verbose;
@@ -227,12 +283,13 @@ void run_stream(const StreamSetup& setup) {
         if (!pod) fail("format offer too large");
         params.push_back(pod);
     }
-    if (pw_stream_connect(stream, PW_DIRECTION_INPUT, setup.node_id, PW_STREAM_FLAG_AUTOCONNECT, params.data(),
-                          uint32_t(params.size())) < 0) {
+    auto flags = pw_stream_flags(PW_STREAM_FLAG_AUTOCONNECT | (mem ? PW_STREAM_FLAG_MAP_BUFFERS : 0));
+    if (pw_stream_connect(stream, PW_DIRECTION_INPUT, setup.node_id, flags, params.data(), uint32_t(params.size())) < 0) {
         fail("pw_stream_connect failed");
     }
 
-    setup.ready(importer.gpu());
+    if (importer) setup.ready(std::make_shared<video::GpuSlots>(importer->gpu()));
+    else setup.ready(mem);
     pw_main_loop_run(loop);
     pw_stream_disconnect(stream);
     if (st.error) std::rethrow_exception(st.error);

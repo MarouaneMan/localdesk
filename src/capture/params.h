@@ -20,8 +20,9 @@ uint32_t ld_video_format_bgra(void);
 // "BGRx", "BGRA" or "unknown", for log lines.
 const char *ld_video_format_name(uint32_t format);
 
-// An EnumFormat for DMA-BUF: `mods` as a MANDATORY choice (DONT_FIXATE while there is more than
-// one), size fixed when width is non-zero. Built into `buf`; NULL if it doesn't fit.
+// An EnumFormat: for DMA-BUF, `mods` as a MANDATORY choice (DONT_FIXATE while there is more
+// than one); n_mods = 0 for buffers in memory (no modifier). Size fixed when width is
+// non-zero. Built into `buf`; NULL if it doesn't fit.
 const struct spa_pod *ld_enum_format(uint8_t *buf, size_t len, uint32_t format, const uint64_t *mods, size_t n_mods,
                                      uint32_t width, uint32_t height);
 
@@ -30,6 +31,8 @@ size_t ld_modifier_choices(const struct spa_pod *param, uint64_t *out, size_t ma
 
 // Buffers param: DMA-BUF only.
 const struct spa_pod *ld_dmabuf_buffers(uint8_t *buf, size_t len);
+// Buffers param: memory (MemPtr or MemFd, mapped by PipeWire).
+const struct spa_pod *ld_shm_buffers(uint8_t *buf, size_t len);
 
 struct ld_video_info {
     uint32_t format;

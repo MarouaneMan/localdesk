@@ -40,6 +40,13 @@ wayland_scanner = find_program('wayland-scanner')
 cuda_toolkit = get_option('cuda-toolkit')
 cuda_inc = include_directories(cuda_toolkit / 'include')
 libdl = cc.find_library('dl')
+# FFmpeg's headers only (libavcodec-dev, libavutil-dev, libswscale-dev): the libraries are
+# opened at runtime, by the sonames of these headers' major versions.
+ffmpeg_headers = [
+  dependency('libavcodec', version: '>= 62').partial_dependency(compile_args: true, includes: true),
+  dependency('libavutil').partial_dependency(compile_args: true, includes: true),
+  dependency('libswscale').partial_dependency(compile_args: true, includes: true),
+]
 
 inc = include_directories('src')
 
@@ -98,6 +105,17 @@ gpu = static_library(
 )
 gpu_dep = declare_dependency(link_with: gpu, include_directories: cuda_inc, dependencies: [common_dep, egl, libdl])
 
+# Frame slots in memory and the FFmpeg encoders (VAAPI, x264), plus the choice of encoder.
+video = static_library(
+  'video',
+  'src/ffmpeg/lib.cpp',
+  'src/ffmpeg/slots.cpp',
+  'src/ffmpeg/encoder.cpp',
+  'src/video/video.cpp',
+  dependencies: [gpu_dep, ffmpeg_headers],
+)
+video_dep = declare_dependency(link_with: video, dependencies: [gpu_dep, ffmpeg_headers])
+
 capture = static_library(
   'capture',
   'src/capture/capture.cpp',
@@ -109,9 +127,9 @@ capture = static_library(
   # spa's inline helpers trip these in C++.
   cpp_args: ['-Wno-missing-field-initializers', '-Wno-pedantic'],
   c_args: ['-Wno-missing-field-initializers'],
-  dependencies: [gpu_dep, gio, gio_unix, pipewire, openssl],
+  dependencies: [video_dep, gio, gio_unix, pipewire, openssl],
 )
-capture_dep = declare_dependency(link_with: capture, dependencies: [gpu_dep, gio, gio_unix, pipewire, openssl])
+capture_dep = declare_dependency(link_with: capture, dependencies: [video_dep, gio, gio_unix, pipewire, openssl])
 
 # ---- the web client, built and embedded ----
 

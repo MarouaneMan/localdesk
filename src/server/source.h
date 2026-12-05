@@ -82,7 +82,7 @@ struct Clip {
 // Plays an Annex B H.264 file in a loop, standing in for the encoder.
 std::unique_ptr<Source> file_source(std::shared_ptr<const Clip> clip, uint32_t fps);
 
-// The live screen: one NVENC encoder per session, a frame whenever GNOME delivers one.
-std::unique_ptr<Source> screen_source(gpu::Gpu gpu, capture::Frames frames, uint32_t bitrate);
+// The live screen: one encoder per session, a frame whenever GNOME delivers one.
+std::unique_ptr<Source> screen_source(video::Slots slots, capture::Frames frames, uint32_t bitrate);
 
 }  // namespace ld::server

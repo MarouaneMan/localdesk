@@ -5,8 +5,8 @@
 // - GET /seg<N>.ts: one segment.
 // - GET /tv.m3u: an IPTV channel list with one entry pointing at the playlist, for TV apps.
 //
-// On demand: the first playlist or segment request starts the pipeline (its own NVENC session on
-// the shared capture, at a steady frame rate, plus audio capture), and it stops after IDLE_STOP
+// On demand: the first playlist or segment request starts the pipeline (its own encoder on the
+// shared capture, at a steady frame rate, plus audio capture), and it stops after IDLE_STOP
 // without such requests. The first playlist request waits until START_SEGMENTS segments exist
 // (~4 s).
 //
@@ -24,7 +24,7 @@
 
 #include "common/fd.h"
 #include "capture/capture.h"
-#include "gpu/gpu.hpp"
+#include "video/video.h"
 #include "hls/hls.h"
 #include "server/status.h"
 
@@ -41,7 +41,7 @@ struct HlsConfig {
 class Hls : public std::enable_shared_from_this<Hls> {
 public:
     // `frames` says when each captured frame arrived, for the video timestamps.
-    Hls(gpu::Gpu gpu, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg);
+    Hls(video::Slots slots, capture::Frames frames, std::shared_ptr<Status> status, HlsConfig cfg);
     ~Hls();
 
     // Binds the HTTP port and serves (and stops idle pipelines) until shutdown().
@@ -66,7 +66,7 @@ private:
     void run_pipeline(const std::atomic<bool>& stop);
     static void stop_pipeline(std::unique_ptr<Pipeline> p);
 
-    gpu::Gpu gpu_;
+    video::Slots slots_;
     capture::Frames frames_;
     std::shared_ptr<Status> status_;
     HlsConfig cfg_;

@@ -13,7 +13,7 @@
 #include <vector>
 
 #include "common/util.h"
-#include "gpu/gpu.hpp"
+#include "video/gpu_slots.h"
 
 namespace tools {
 
@@ -35,8 +35,11 @@ inline std::optional<double> cpu_seconds() {
     return (std::stod(fields[11]) + std::stod(fields[12])) / 100.0;
 }
 
-// Debug only: CPU copy of a frame. The slot holds R, G, B, x bytes.
-inline void save_png(const ld::gpu::Frame& frame, const std::string& path) {
+// Debug only: CPU copy of a frame in a GPU slot (R, G, B, x bytes). NVENC path only.
+inline void save_png(const ld::video::Picture& picture, const std::string& path) {
+    auto* gp = dynamic_cast<const ld::video::GpuPicture*>(&picture);
+    if (!gp) ld::fail("--png works with the nvenc encoder only");
+    const auto& frame = gp->frame();
     uint32_t w = frame.width(), h = frame.height();
     auto rgbx = frame.download();
     std::vector<uint8_t> rgb;

@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
     log::init("info");
     tools::on_ctrl_c();
     try {
-        auto capture = capture::Capture::start({verbose, capture::Size::parse(size), false});
+        auto capture = capture::Capture::start({verbose, capture::Size::parse(size), false, video::Backend::Nvenc});
         auto cpu_start = tools::cpu_seconds();
         auto start = Clock::now();
         auto deadline = start + std::chrono::seconds(seconds);
@@ -92,7 +92,7 @@ int main(int argc, char** argv) {
                 window_start = Clock::now();
             }
             if (since(start) >= 1 && !png.empty()) {
-                auto frame = capture->gpu().lock_latest();
+                auto frame = capture->slots()->lock_latest();
                 if (!frame) fail("no frame to save");
                 tools::save_png(*frame, png);
                 png.clear();

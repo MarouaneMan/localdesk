@@ -25,7 +25,9 @@ const struct spa_pod *ld_enum_format(uint8_t *buf, size_t len, uint32_t format, 
     spa_pod_builder_push_object(&b, &f[0], SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
     spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype,
                         SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(format), 0);
-    if (n_mods == 1) {
+    if (n_mods == 0) {
+        // No modifier: buffers in memory (the FFmpeg path).
+    } else if (n_mods == 1) {
         spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
         spa_pod_builder_long(&b, (int64_t)mods[0]);
     } else {
@@ -68,6 +70,13 @@ const struct spa_pod *ld_dmabuf_buffers(uint8_t *buf, size_t len) {
     return (const struct spa_pod *)spa_pod_builder_add_object(
         &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(8, 2, 16),
         SPA_PARAM_BUFFERS_dataType, SPA_POD_Int(1 << SPA_DATA_DmaBuf));
+}
+
+const struct spa_pod *ld_shm_buffers(uint8_t *buf, size_t len) {
+    struct spa_pod_builder b = SPA_POD_BUILDER_INIT(buf, len);
+    return (const struct spa_pod *)spa_pod_builder_add_object(
+        &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(8, 2, 16),
+        SPA_PARAM_BUFFERS_dataType, SPA_POD_CHOICE_FLAGS_Int((1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd)));
 }
 
 int ld_parse_video(const struct spa_pod *param, struct ld_video_info *out) {

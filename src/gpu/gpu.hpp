@@ -17,6 +17,7 @@
 
 #include "common/util.h"
 #include "gpu/gpu.h"
+#include "video/types.h"
 
 namespace ld::gpu {
 
@@ -114,24 +115,8 @@ private:
     std::shared_ptr<Inner> inner_;
 };
 
-// One encoded frame.
-struct Packet {
-    Bytes data;  // Annex B access unit (AUD first; SPS/PPS before the IDR of a keyframe)
-    bool keyframe = false;
-    double encode_ms = 0;  // map + encode + bitstream read
-};
-
-// How an Encoder spends bits.
-struct EncoderConfig {
-    // Interactive streaming: P4 + ultra-low-latency tuning, CBR at `bitrate` bit/s with a
-    // one-frame VBV at a nominal 60 fps.
-    static EncoderConfig low_latency(uint32_t bitrate) { return {bitrate, 0, 0, 60}; }
-    // Watching (HLS): P5 + high-quality tuning, VBR aiming at constant quality `cq` (1 to 51,
-    // lower is better), never above max_bitrate bit/s, rate control planned for `fps`.
-    static EncoderConfig quality(uint32_t cq, uint32_t max_bitrate, uint32_t fps) { return {0, max_bitrate, cq, fps}; }
-
-    uint32_t bitrate, max_bitrate, cq, fps;
-};
+using video::EncoderConfig;
+using video::Packet;
 
 // H.264 encoder (NVENC) for the frames of a Gpu: High profile, no B-frames, IDR on request and
 // every idr_interval; rate control from EncoderConfig. Opened on the first frame, at its size,
