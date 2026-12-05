@@ -53,6 +53,7 @@ void startup(GtkApplication* gtk, App* app) {
         fprintf(stderr, "localdesk-tray: writing the app entry: %s\n", e.what());
     }
     Hub& hub = app->hub;
+    hub.model.settings = Settings::load(settings_path());
     hub.show = [app](std::optional<std::string> t) { app->show(t); };
     hub.quit = [app] { g_application_quit(G_APPLICATION(app->gtk)); };
     hub.on_log = [app](const std::string& line) {

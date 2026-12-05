@@ -27,7 +27,9 @@ public:
         bool enabled = true;
         bool separator = false;
         std::string icon;
-        std::optional<bool> check;  // a checkmark item
+        std::optional<bool> check;  // a checkmark item, or radio item with `radio`
+        bool radio = false;
+        int parent = -1;  // index of the submenu item it's in; -1: the top level
         // Gets the click's XDG activation token, if any.
         std::function<void(std::optional<std::string>)> activate;
     };
@@ -47,8 +49,9 @@ private:
                           GDBusMethodInvocation* inv, gpointer self);
     static GVariant* menu_get(GDBusConnection*, const char*, const char*, const char*, const char* prop, GError** err,
                               gpointer self);
-    GVariant* item_props(const Item& it) const;
+    GVariant* item_props(const Item& it) const;  // `it` is in items_
     GVariant* layout() const;
+    GVariant* node(int index) const;  // an item and its children; -1: the root
     GVariant* pixmaps() const;
     GVariant* tooltip() const;
 

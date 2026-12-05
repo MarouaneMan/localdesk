@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <utility>
 #include <format>
@@ -250,6 +251,42 @@ void Sni::build_menu() {
                          if (tv) desktop::copy(*tv);
                      })});
     sep();
+    // Settings for the server the tray starts: picking one restarts it (the saved screen-share
+    // permission means no new dialog).
+    const Settings& set = m.settings;
+    auto works = [&](const char* name) {
+        for (auto& e : m.encoders)
+            if (e.name == name) return e.error.empty();
+        return true;  // not known yet (no server ran): don't grey it out
+    };
+    auto pick = [hub](std::function<void(Settings&)> f) {
+        return action([hub, f = std::move(f)] { hub->change_settings(f); });
+    };
+    std::string in_use = m.status && m.status->encoder ? *m.status->encoder : "";
+    std::string label_now = in_use == "nvenc" ? "NVENC" : in_use == "vaapi" ? "VAAPI" : in_use == "x264" ? "x264" : "";
+    int menu = int(items.size());
+    items.push_back({.label = label_now.empty() ? "Encoder" : "Encoder: " + label_now, .icon = "video-display"});
+    struct Enc {
+        const char* name;
+        const char* label;
+    };
+    for (auto [name, text] : {Enc{"auto", "Automatic (NVENC, else x264)"}, Enc{"nvenc", "Hardware: NVENC (NVIDIA)"},
+                              Enc{"vaapi", "Hardware: VAAPI (Intel/AMD)"}, Enc{"x264", "Software: x264"}}) {
+        bool ok = std::string(name) == "auto" || works(name);
+        items.push_back({.label = ok ? text : std::string(text) + " — not available", .enabled = ok, .check = set.encoder == name,
+                         .radio = true, .parent = menu, .activate = pick([name](Settings& s) { s.encoder = name; })});
+    }
+    menu = int(items.size());
+    items.push_back({.label = std::format("Phone bitrate: {} Mbit/s", set.bitrate / 1'000'000.0), .icon = "network-wireless"});
+    struct Rate {
+        uint32_t bps;
+        const char* label;
+    };
+    for (auto [bps, text] : {Rate{8'000'000, "8 Mbit/s (weak Wi-Fi)"}, Rate{16'000'000, "16 Mbit/s"}, Rate{25'000'000, "25 Mbit/s"}}) {
+        items.push_back({.label = text, .check = set.bitrate == bps, .radio = true, .parent = menu,
+                         .activate = pick([bps](Settings& s) { s.bitrate = bps; })});
+    }
+    sep();
     items.push_back({.label = "Start at login", .check = desktop::autostart_enabled(), .activate = [hub](std::optional<std::string> t) {
                          startup::complete_later(t);
                          bool on = !desktop::autostart_enabled();
@@ -268,7 +305,8 @@ void Sni::build_menu() {
     // id showed the old item's look (a greyed-out Quit, separators as items). An item that is
     // unchanged at the same place keeps its id, so a click on a menu fetched earlier still works.
     auto same = [](const Item& a, const Item& b) {
-        return a.label == b.label && a.enabled == b.enabled && a.separator == b.separator && a.icon == b.icon && a.check == b.check;
+        return a.label == b.label && a.enabled == b.enabled && a.separator == b.separator && a.icon == b.icon && a.check == b.check &&
+               a.radio == b.radio && a.parent == b.parent;
     };
     for (size_t i = 0; i < items.size(); i++) {
         items[i].id = i < items_.size() && same(items[i], items_[i]) ? items_[i].id : next_id_++;
@@ -326,6 +364,8 @@ GVariant* Sni::sni_get(GDBusConnection*, const char*, const char*, const char*, 
 }
 
 GVariant* Sni::item_props(const Item& it) const {
+    int index = int(&it - items_.data());
+    bool submenu = std::any_of(items_.begin(), items_.end(), [&](const Item& x) { return x.parent == index; });
     GVariantBuilder b;
     g_variant_builder_init(&b, G_VARIANT_TYPE("a{sv}"));
     if (it.separator) {
@@ -334,26 +374,33 @@ GVariant* Sni::item_props(const Item& it) const {
         g_variant_builder_add(&b, "{sv}", "label", g_variant_new_string(it.label.c_str()));
         if (!it.enabled) g_variant_builder_add(&b, "{sv}", "enabled", g_variant_new_boolean(FALSE));
         if (!it.icon.empty()) g_variant_builder_add(&b, "{sv}", "icon-name", g_variant_new_string(it.icon.c_str()));
+        if (submenu) g_variant_builder_add(&b, "{sv}", "children-display", g_variant_new_string("submenu"));
         if (it.check) {
-            g_variant_builder_add(&b, "{sv}", "toggle-type", g_variant_new_string("checkmark"));
+            g_variant_builder_add(&b, "{sv}", "toggle-type", g_variant_new_string(it.radio ? "radio" : "checkmark"));
             g_variant_builder_add(&b, "{sv}", "toggle-state", g_variant_new_int32(*it.check ? 1 : 0));
         }
     }
     return g_variant_builder_end(&b);
 }
 
-GVariant* Sni::layout() const {
+GVariant* Sni::node(int index) const {
     GVariantBuilder kids;
     g_variant_builder_init(&kids, G_VARIANT_TYPE("av"));
-    for (auto& it : items_) {
-        GVariant* child = g_variant_new("(i@a{sv}@av)", it.id, item_props(it), g_variant_new_array(G_VARIANT_TYPE_VARIANT, nullptr, 0));
-        g_variant_builder_add(&kids, "v", child);
+    for (size_t i = 0; i < items_.size(); i++) {
+        if (items_[i].parent == index) g_variant_builder_add(&kids, "v", node(int(i)));
     }
-    GVariantBuilder root;
-    g_variant_builder_init(&root, G_VARIANT_TYPE("a{sv}"));
-    g_variant_builder_add(&root, "{sv}", "children-display", g_variant_new_string("submenu"));
-    return g_variant_new("(ia{sv}av)", 0, &root, &kids);
+    if (index < 0) {
+        GVariantBuilder root;
+        g_variant_builder_init(&root, G_VARIANT_TYPE("a{sv}"));
+        g_variant_builder_add(&root, "{sv}", "children-display", g_variant_new_string("submenu"));
+        return g_variant_new("(ia{sv}av)", 0, &root, &kids);
+    }
+    const Item& it = items_[size_t(index)];
+    GVariant* props = item_props(it);
+    return g_variant_new("(i@a{sv}av)", it.id, props, &kids);
 }
+
+GVariant* Sni::layout() const { return node(-1); }
 
 const Sni::Item* Sni::find(int32_t id) const {
     for (auto& it : items_) {

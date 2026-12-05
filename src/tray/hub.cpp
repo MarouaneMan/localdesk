@@ -1,6 +1,8 @@
 #include "tray/hub.h"
 
+#include <charconv>
 #include <format>
+#include <fstream>
 
 #include "common/util.h"
 
@@ -70,6 +72,63 @@ void Hub::rotate_log() {
     std::filesystem::rename(path, path.string() + ".1", ec);
     if (log_file_) fclose(log_file_);
     log_file_ = fopen(path.c_str(), "w");
+}
+
+Settings Settings::load(const std::filesystem::path& path) {
+    Settings s;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        auto eq = line.find('=');
+        if (line.starts_with('#') || eq == std::string::npos) continue;
+        std::string key = line.substr(0, eq), value = line.substr(eq + 1);
+        if (key == "encoder" && (value == "auto" || value == "nvenc" || value == "vaapi" || value == "x264")) {
+            s.encoder = value;
+        } else if (key == "bitrate") {
+            uint32_t v = 0;
+            auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), v);
+            if (ec == std::errc{} && end == value.data() + value.size() && v >= 500'000 && v <= 200'000'000) s.bitrate = v;
+        }
+    }
+    return s;
+}
+
+void Settings::save(const std::filesystem::path& path) const {
+    std::filesystem::create_directories(path.parent_path());
+    auto tmp = path.string() + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        out << "# LocalDesk tray: the settings of the server it starts\n"
+            << "encoder=" << encoder << "\n"
+            << "bitrate=" << bitrate << "\n";
+        if (!out.flush()) fail("writing " + tmp);
+    }
+    std::filesystem::rename(tmp, path);
+}
+
+std::vector<std::string> Settings::args() const { return {"--encoder", encoder, "--bitrate", std::to_string(bitrate)}; }
+
+std::filesystem::path settings_path() { return config_dir() / "tray.conf"; }
+
+void Hub::change_settings(const std::function<void(Settings&)>& f) {
+    Settings next = model.settings;
+    f(next);
+    if (next == model.settings) return;
+    try {
+        next.save(settings_path());
+    } catch (const std::exception& e) {
+        note(std::format("saving the settings: {}", e.what()));
+    }
+    note(std::format("settings: encoder {}, phone bitrate {} Mbit/s", next.encoder, next.bitrate / 1'000'000.0));
+    update([&](Model& m) { m.settings = next; });
+    if (model.child) {
+        note("restarting localdesk with them");
+        command(Cmd::Restart);
+    } else if (model.run.kind == Run::Failed) {
+        command(Cmd::Start);  // e.g. the encoder it failed with was changed
+    } else if (model.status) {
+        note("localdesk was started outside the tray: they apply when the tray starts it");
+    }
 }
 
 std::filesystem::path log_path() { return state_dir() / "localdesk.log"; }

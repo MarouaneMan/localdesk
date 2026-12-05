@@ -42,7 +42,8 @@ FFmpeg `h264_vaapi` (Intel/AMD) or `libx264` (CPU). See [Encoders](#encoders).
 ### Encoders
 
 At startup, before the share dialog, every encoder is checked by opening a small one with the
-phone's and the TV's settings; the results go to the log. `--encoder auto` (the default) then takes nvenc, else x264:
+phone's and the TV's settings; the results go to the log and the status socket (the tray
+greys out the ones that fail). `--encoder auto` (the default) then takes nvenc, else x264:
 vaapi runs only when asked for, until it's been tried on real Intel/AMD hardware.
 
 1. **nvenc:** the path above, all on the NVIDIA GPU; zero copies. `libcuda.so.1` and
@@ -73,6 +74,9 @@ FFmpeg is opened at runtime too, by the sonames of the headers it was built agai
 (`libavcodec.so.62` etc. for FFmpeg 8); another major version is reported as "no encoder"
 rather than risked. It's a Recommends of the .deb (installed by default, but NVIDIA users can
 leave it out), not a dependency.
+
+The tray keeps its own settings (encoder, phone bitrate) in `~/.config/localdesk/tray.conf`
+and passes them as `--encoder`/`--bitrate` to the server it starts; changing one restarts it.
 
 ### Why iPhones use WebSocket
 

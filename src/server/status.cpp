@@ -69,6 +69,13 @@ void Status::set_tv(std::optional<std::string> tv) {
     snapshot_.modify([&](status::Snapshot& s) { s.tv = std::move(tv); });
 }
 
+void Status::set_encoders(std::string in_use, std::vector<status::EncoderInfo> all) {
+    snapshot_.modify([&](status::Snapshot& s) {
+        s.encoder = std::move(in_use);
+        s.encoders = std::move(all);
+    });
+}
+
 std::unique_ptr<SessionGuard> Status::session(const std::string& addr, const std::string& transport) {
     auto ip = plain_ip(addr);
     uint64_t id = next_id_++;

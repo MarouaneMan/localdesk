@@ -36,8 +36,29 @@ struct Run {
     bool operator==(const Run&) const = default;
 };
 
+// What the tray passes to the servers it starts, kept in settings_path() as key=value lines.
+// A server started in a terminal uses its own flags.
+struct Settings {
+    std::string encoder = "auto";   // --encoder: auto, nvenc, vaapi, x264
+    uint32_t bitrate = 16'000'000;  // --bitrate (the phones' stream), bit/s
+    bool operator==(const Settings&) const = default;
+
+    // Defaults for a missing file, and for unknown keys or bad values.
+    static Settings load(const std::filesystem::path& path);
+    // Throws on failure.
+    void save(const std::filesystem::path& path) const;
+    // The server's arguments for these settings.
+    std::vector<std::string> args() const;
+};
+
+// $XDG_CONFIG_HOME/localdesk/tray.conf (default ~/.config/...).
+std::filesystem::path settings_path();
+
 struct Model {
     Run run;
+    Settings settings;
+    // The encoders the last server could use (kept after it stops, for the menu).
+    std::vector<status::EncoderInfo> encoders;
     // The server's latest snapshot while its status socket answers.
     std::optional<status::Snapshot> status;
     // Our child's pid, if we started one that still runs.
@@ -55,7 +76,8 @@ struct Model {
     bool is_up() const { return run.kind == Run::Starting || run.kind == Run::Running || run.kind == Run::Stopping; }
 };
 
-enum class Cmd { Start, Stop, Quit };
+// Restart: stop our server and start it again (new settings); nothing if it isn't ours.
+enum class Cmd { Start, Stop, Restart, Quit };
 
 class Hub {
 public:
@@ -79,6 +101,8 @@ public:
     void log(const std::string& line);
     // The tray's own messages, marked as such.
     void note(const std::string& msg) { log("[tray] " + msg); }
+    // Changes the settings, saves them, and restarts our server with them if it runs.
+    void change_settings(const std::function<void(Settings&)>& f);
     // Starts a new log file for a run, keeping the last 3 as .1 … .3.
     void rotate_log();
 

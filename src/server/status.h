@@ -38,6 +38,7 @@ public:
     ~Status();
 
     void set_tv(std::optional<std::string> tv);
+    void set_encoders(std::string in_use, std::vector<status::EncoderInfo> all);
     std::unique_ptr<SessionGuard> session(const std::string& ip, const std::string& transport);
     // A TV player fetched the playlist or a segment.
     void tv_request(const std::string& ip);

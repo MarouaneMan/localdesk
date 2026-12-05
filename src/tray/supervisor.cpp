@@ -5,6 +5,8 @@
 #include <unistd.h>
 
 #include <format>
+#include <utility>
+#include <vector>
 
 namespace ld::tray {
 namespace {
@@ -44,7 +46,14 @@ void Supervisor::handle(Cmd cmd) {
             }
             break;
         case Cmd::Stop:
+            restart_ = false;
             if (stop()) stopping_ = true;
+            break;
+        case Cmd::Restart:
+            if (child_ && stop()) {
+                stopping_ = true;
+                restart_ = true;
+            }
             break;
         case Cmd::Quit:
             quitting_ = true;
@@ -60,12 +69,20 @@ void Supervisor::handle(Cmd cmd) {
 void Supervisor::start() {
     hub_.rotate_log();
     auto bin = server_binary();
-    hub_.note("starting " + bin.string());
     GSubprocessLauncher* l = g_subprocess_launcher_new(
         GSubprocessFlags(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE));
     g_subprocess_launcher_setenv(l, "NO_COLOR", "1", TRUE);  // plain log lines
     GError* err = nullptr;
-    GSubprocess* p = g_subprocess_launcher_spawn(l, &err, bin.c_str(), nullptr);
+    std::vector<std::string> args{bin.string()};
+    for (auto& a : hub_.model.settings.args()) args.push_back(a);
+    std::string line;
+    for (auto& a : args) line += (line.empty() ? "" : " ") + a;
+    hub_.note("running " + line);
+    std::vector<const char*> argv;
+    for (auto& a : args) argv.push_back(a.c_str());
+    argv.push_back(nullptr);
+    last_error_.clear();
+    GSubprocess* p = g_subprocess_launcher_spawnv(l, argv.data(), &err);
     g_object_unref(l);
     if (!p) {
         std::string e = err ? err->message : "?";
@@ -110,7 +127,9 @@ void Supervisor::exited(GSubprocess* p) {
         int code = g_subprocess_get_exit_status(p);
         how = std::format("exit status: {}", code);
         ok = code == 0;
-        if (!ok && !stopping_) run = {Run::Failed, false, std::format("exit code {}, see the log", code)};
+        if (!ok && !stopping_) {
+            run = {Run::Failed, false, last_error_.empty() ? std::format("exit code {}, see the log", code) : last_error_};
+        }
     } else {
         int sig = g_subprocess_get_term_sig(p);
         how = std::format("signal: {} ({})", sig, strsignal(sig));
@@ -125,7 +144,11 @@ void Supervisor::exited(GSubprocess* p) {
         m.child.reset();
         m.run = run;
     });
-    if (quitting_ && hub_.quit) hub_.quit();
+    if (quitting_ && hub_.quit) return hub_.quit();
+    if (std::exchange(restart_, false)) {
+        stopping_ = false;
+        start();
+    }
 }
 
 void Supervisor::read_lines(GDataInputStream* in) {
@@ -142,7 +165,13 @@ void Supervisor::read_lines(GDataInputStream* in) {
                 return;  // EOF, error or shutting down
             }
             auto* sup = static_cast<Supervisor*>(data);
-            sup->hub_.log(strip_ansi(line));
+            std::string text = strip_ansi(line);
+            // "<time> ERROR <target>: <message>": keep the message's first line.
+            if (auto at = text.find(" ERROR "); at != std::string::npos) {
+                auto colon = text.find(": ", at);
+                sup->last_error_ = colon == std::string::npos ? text.substr(at + 7) : text.substr(colon + 2);
+            }
+            sup->hub_.log(text);
             g_free(line);
             sup->read_lines(in);
         },
@@ -236,6 +265,7 @@ void Supervisor::read_status(GDataInputStream* in) {
                 sup->hub_.update([&](Model& m) {
                     bool ours = m.child && *m.child == snap->pid;
                     if (m.run.kind != Run::Stopping) m.run = {Run::Running, ours};
+                    if (!snap->encoders.empty()) m.encoders = snap->encoders;
                     m.status = std::move(*snap);
                 });
             }

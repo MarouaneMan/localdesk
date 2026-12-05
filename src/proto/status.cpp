@@ -24,6 +24,9 @@ std::string Snapshot::to_json() const {
     }
     j["tv_viewers"] = json::array();
     for (const auto& v : tv_viewers) j["tv_viewers"].push_back({{"ip", v.ip}, {"since", v.since}});
+    j["encoder"] = encoder ? json(*encoder) : json(nullptr);
+    j["encoders"] = json::array();
+    for (const auto& e : encoders) j["encoders"].push_back({{"name", e.name}, {"error", e.error}});
     return j.dump();
 }
 
@@ -43,6 +46,10 @@ std::optional<Snapshot> Snapshot::from_json(const std::string& line) {
         }
         for (const auto& x : j.value("tv_viewers", json::array())) {
             s.tv_viewers.push_back({x.at("ip").get<std::string>(), x.at("since").get<uint64_t>()});
+        }
+        if (j.contains("encoder") && !j["encoder"].is_null()) s.encoder = j["encoder"].get<std::string>();
+        for (const auto& x : j.value("encoders", json::array())) {
+            s.encoders.push_back({x.at("name").get<std::string>(), x.at("error").get<std::string>()});
         }
         return s;
     } catch (const std::exception&) {

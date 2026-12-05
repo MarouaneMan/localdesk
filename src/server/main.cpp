@@ -153,6 +153,9 @@ int main(int argc, char** argv) {
             if (a.hls_port != 0) configs.push_back(video::EncoderConfig::quality(a.hls_cq, a.hls_max_bitrate, a.hls_fps));
             auto choice = video::choose(video::parse_backend(a.encoder), configs);
             auto backend = choice.backend;
+            std::vector<status::EncoderInfo> encoders;
+            for (auto& p : choice.probes) encoders.push_back({video::name(p.backend), p.error});
+            status->set_encoders(video::name(backend), std::move(encoders));
             capture = capture::Capture::start({false, size, !a.view_only, backend});
             log::info(TARGET, "screen capture started: {}, {} bit/s, {}", size.to_string(), a.bitrate, video::name(backend));
         }

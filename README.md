@@ -19,7 +19,7 @@ Everything stays on your network: no account, no cloud, nothing sent outside you
   (and its proprietary driver) the video is encoded on the card and costs almost no CPU.
   Without one, LocalDesk encodes on the processor with FFmpeg's x264 (installed with the
   package): about one core at 1080p; `--size 1280x720` halves that. Intel/AMD hardware
-  encoding (VAAPI) is available with `--encoder vaapi`.
+  encoding (VAAPI) can be picked in the tray menu.
 - **Ubuntu 26.04** or newer for the ready-made package.
 - A phone with a recent browser. Tested on iPhone; Android with Chrome should work but is
   untested.
@@ -96,6 +96,18 @@ http://<your-pc-ip>:8080/tv.m3u
 
 A number on the icon counts viewers. The menu can also start LocalDesk when you log in.
 
+The menu and the window's **Settings** also set what the tray starts LocalDesk with; a change
+restarts it (phones reconnect by themselves, and GNOME doesn't ask again):
+
+- **Encoder:** Automatic (the NVIDIA card if there is one, else the processor), Hardware
+  NVENC (NVIDIA), Hardware VAAPI (Intel/AMD) or Software x264. The ones that don't
+  work on this PC are greyed out (the window's tooltip and the log say why).
+- **Phone bitrate:** 8 Mbit/s (weak Wi-Fi), 16 or 25 Mbit/s.
+
+They're kept in `~/.config/localdesk/tray.conf`. LocalDesk started from a terminal uses its
+own options instead.
+**Status and logs…** (or a double click) opens the window above.
+
 ## Options
 
 Most people never need these. Run `localdesk` from a terminal with:
@@ -130,7 +142,8 @@ localdesk --help                 # everything else
   Intel/AMD hardware encoding also install `va-driver-all`.
 - **Laptop with Intel/AMD graphics and an NVIDIA card: no picture, or an error once you
   accept the screen sharing:** the screen may live on the Intel/AMD graphics, where the NVIDIA
-  encoder can't always read it. Run `localdesk --encoder x264`.
+  encoder can't always read it. Pick **Software x264** in the tray's Encoder menu (or run
+  `localdesk --encoder x264`).
 - **Anything else:** the log is in **Status and logs…**, and in
   `~/.local/state/localdesk/localdesk.log`.
 

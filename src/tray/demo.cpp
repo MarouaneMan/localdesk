@@ -12,10 +12,10 @@ namespace ld::tray {
 namespace {
 
 const char* const LOG[] = {
-    "[tray] starting /usr/local/bin/localdesk",
+    "[tray] running /usr/local/bin/localdesk --encoder auto --bitrate 16000000",
     "2026-11-14T18:00:01.102Z  INFO capture::portal: screencast started (with input) node_id=96 size=(2560, 1440) restored=true pointer=true",
     "2026-11-14T18:00:01.391Z  INFO capture::stream: negotiated BGRx 2560x1440 modifier 0x0300000000606010, max 59.95 fps",
-    "2026-11-14T18:00:01.447Z  INFO localdesk: screen capture started: 1920x1080, 16000000 bit/s",
+    "2026-11-14T18:00:01.447Z  INFO localdesk: screen capture started: 1920x1080, 16000000 bit/s, nvenc",
     "2026-11-14T18:00:01.448Z  INFO transport: WebTransport listening on udp/4433",
     "2026-11-14T18:00:01.448Z  INFO transport::ws: WebSocket listening on tcp/4433",
     "2026-11-14T18:00:01.448Z  INFO localdesk: open https://desk.local:8443",
@@ -67,6 +67,9 @@ void screenshot(GtkApplication* app, Hub& hub, const std::string& out) {
     s.tv_running = true;
     s.sessions.push_back({1, "192.168.1.20", "WebSocket", status::now() - 4 * 60});
     s.tv_viewers.push_back({"192.168.1.30", status::now() - 26 * 60});
+    s.encoder = "nvenc";
+    s.encoders = {{"nvenc", ""}, {"vaapi", "no VAAPI device"}, {"x264", ""}};
+    m.encoders = s.encoders;
     m.status = s;
     m.logs.assign(std::begin(LOG), std::end(LOG));
     auto* shot = new Shot{app, new Window(app, hub), out};

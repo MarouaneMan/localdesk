@@ -45,7 +45,7 @@ GtkWidget* link_row(GtkGrid* grid, int row, const char* name) {
 Window::Window(GtkApplication* app, Hub& hub) : hub_(hub) {
     win_ = gtk_application_window_new(app);
     gtk_window_set_title(GTK_WINDOW(win_), "LocalDesk");
-    gtk_window_set_default_size(GTK_WINDOW(win_), 920, 640);
+    gtk_window_set_default_size(GTK_WINDOW(win_), 920, 760);
     GtkWidget* root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_widget_set_margin_top(root, 16);
     gtk_widget_set_margin_bottom(root, 16);
@@ -74,6 +74,28 @@ Window::Window(GtkApplication* app, Hub& hub) : hub_(hub) {
     page_ = link_row(GTK_GRID(links), 0, "Page");
     tv_ = link_row(GTK_GRID(links), 1, "TV");
     gtk_box_append(GTK_BOX(root), links);
+
+    // Settings of the server the tray starts (as in the menu): a change restarts it.
+    gtk_box_append(GTK_BOX(root), heading("Settings"));
+    GtkWidget* settings = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(settings), 12);
+    gtk_grid_set_row_spacing(GTK_GRID(settings), 8);
+    auto toggle = [](const char* label) { return gtk_toggle_button_new_with_label(label); };
+    in_use_ = gtk_label_new(nullptr);
+    gtk_widget_add_css_class(in_use_, "dim-label");
+    add_choices(GTK_GRID(settings), 0, "Encoder",
+                {{toggle("Automatic"), "auto"}, {toggle("NVENC"), "nvenc"}, {toggle("VAAPI"), "vaapi"}, {toggle("x264"), "x264"}},
+                in_use_);
+    add_choices(GTK_GRID(settings), 1, "Phone bitrate",
+                {{toggle("8 Mbit/s"), "", 8'000'000}, {toggle("16 Mbit/s"), "", 16'000'000}, {toggle("25 Mbit/s"), "", 25'000'000}},
+                nullptr);
+    GtkWidget* note = gtk_label_new("A change restarts LocalDesk (phones reconnect by themselves). Started from a terminal, it uses its own options.");
+    gtk_label_set_xalign(GTK_LABEL(note), 0);
+    gtk_label_set_wrap(GTK_LABEL(note), TRUE);
+    gtk_widget_add_css_class(note, "dim-label");
+    gtk_widget_add_css_class(note, "caption");
+    gtk_grid_attach(GTK_GRID(settings), note, 0, 2, 3, 1);
+    gtk_box_append(GTK_BOX(root), settings);
 
     gtk_box_append(GTK_BOX(root), heading("Connected"));
     people_ = gtk_list_box_new();
@@ -142,6 +164,58 @@ Window::Window(GtkApplication* app, Hub& hub) : hub_(hub) {
     refresh();
 }
 
+void Window::add_choices(GtkGrid* grid, int row, const char* name, std::vector<Choice> choices, GtkWidget* extra) {
+    GtkWidget* n = gtk_label_new(name);
+    gtk_label_set_xalign(GTK_LABEL(n), 0);
+    gtk_widget_add_css_class(n, "dim-label");
+    GtkWidget* box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(box, "linked");
+    GtkToggleButton* group = nullptr;
+    for (auto& c : choices) {
+        if (group) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(c.button), group);
+        else group = GTK_TOGGLE_BUTTON(c.button);
+        gtk_box_append(GTK_BOX(box), c.button);
+        g_signal_connect(c.button, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer self) {
+                             auto* w = static_cast<Window*>(self);
+                             if (w->syncing_ || !gtk_toggle_button_get_active(b)) return;
+                             for (auto& c : w->choices_) {
+                                 if (c.button != GTK_WIDGET(b)) continue;
+                                 Choice pick = c;  // change_settings refreshes the window
+                                 w->hub_.change_settings([&](Settings& s) {
+                                     if (!pick.encoder.empty()) s.encoder = pick.encoder;
+                                     else s.bitrate = pick.bitrate;
+                                 });
+                                 return;
+                             }
+                         }),
+                         this);
+        choices_.push_back(std::move(c));
+    }
+    gtk_widget_set_halign(box, GTK_ALIGN_START);
+    gtk_grid_attach(grid, n, 0, row, 1, 1);
+    gtk_grid_attach(grid, box, 1, row, 1, 1);
+    if (extra) gtk_grid_attach(grid, extra, 2, row, 1, 1);
+}
+
+// The toggles follow the settings; encoders the last server found unusable are greyed out,
+// with the reason as their tooltip.
+void Window::sync_settings() {
+    const Model& m = hub_.model;
+    syncing_ = true;
+    for (auto& c : choices_) {
+        bool on = c.encoder.empty() ? m.settings.bitrate == c.bitrate : m.settings.encoder == c.encoder;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(c.button), on);
+        std::string why;
+        for (auto& e : m.encoders)
+            if (e.name == c.encoder) why = e.error;
+        gtk_widget_set_sensitive(c.button, why.empty() || on);
+        gtk_widget_set_tooltip_text(c.button, why.empty() ? nullptr : ("Not available: " + why).c_str());
+    }
+    syncing_ = false;
+    std::string in_use = m.status && m.status->encoder ? *m.status->encoder : "";
+    gtk_label_set_text(GTK_LABEL(in_use_), in_use.empty() ? "" : ("in use: " + in_use).c_str());
+}
+
 Window::~Window() {
     if (timer_) g_source_remove(timer_);
 }
@@ -163,6 +237,7 @@ void Window::refresh() {
     gtk_widget_set_sensitive(toggle_, m.run.kind != Run::Stopping);
     gtk_widget_remove_css_class(toggle_, up ? "suggested-action" : "destructive-action");
     gtk_widget_add_css_class(toggle_, up ? "destructive-action" : "suggested-action");
+    sync_settings();
     const status::Snapshot* s = m.status ? &*m.status : nullptr;
     gtk_label_set_text(GTK_LABEL(page_), s && s->page ? s->page->c_str() : "—");
     gtk_label_set_text(GTK_LABEL(tv_), s && s->tv ? s->tv->c_str() : "—");

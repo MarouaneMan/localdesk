@@ -6,6 +6,7 @@
 #include <gio/gio.h>
 
 #include <filesystem>
+#include <string>
 
 #include "tray/hub.h"
 
@@ -38,6 +39,9 @@ private:
     GCancellable* cancel_ = nullptr;
     bool stopping_ = false;
     bool quitting_ = false;
+    bool restart_ = false;  // start again once our child exits
+    // Our child's last ERROR line (its message), for the failure shown in the menu.
+    std::string last_error_;
     guint kill_timer_ = 0;
     guint retry_timer_ = 0;
 };

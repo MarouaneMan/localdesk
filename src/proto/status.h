@@ -33,6 +33,13 @@ struct TvViewer {
     bool operator==(const TvViewer&) const = default;
 };
 
+// An encoder `localdesk` can use, or why not (checked at startup, `--source screen` only).
+struct EncoderInfo {
+    std::string name;   // "nvenc", "vaapi", "x264"
+    std::string error;  // empty: it works
+    bool operator==(const EncoderInfo&) const = default;
+};
+
 struct Snapshot {
     uint32_t version = 0;
     uint32_t pid = 0;
@@ -42,6 +49,8 @@ struct Snapshot {
     bool tv_running = false;          // the TV encoder runs (someone watched in the last 30 s)
     std::vector<SessionInfo> sessions;
     std::vector<TvViewer> tv_viewers;
+    std::optional<std::string> encoder;  // the one in use ("x264"), when capturing the screen
+    std::vector<EncoderInfo> encoders;   // every encoder, when capturing the screen
     bool operator==(const Snapshot&) const = default;
 
     // One line of JSON (the tray reads these field names).

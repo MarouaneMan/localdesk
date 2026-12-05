@@ -1,3 +1,5 @@
+#include <unistd.h>
+
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -78,4 +80,35 @@ TEST(manual_dump_icons) {
         }
     }
     printf("%s\n", dir.c_str());
+}
+
+TEST(tray_settings_load_save_and_args) {
+    auto dir = std::filesystem::temp_directory_path() / std::format("ld-tray-{}", getpid());
+    auto path = dir / "tray.conf";
+    std::filesystem::remove_all(dir);
+    CHECK(Settings::load(path) == Settings{});  // no file: defaults
+    Settings s{"x264", 8'000'000};
+    s.save(path);
+    CHECK(Settings::load(path) == s);
+    CHECK((s.args() == std::vector<std::string>{"--encoder", "x264", "--bitrate", "8000000"}));
+    {
+        std::ofstream out(path);
+        out << "encoder=quicksync\nbitrate=12abc\nother=1\n";
+    }
+    CHECK(Settings::load(path) == Settings{});  // bad values: defaults
+    std::filesystem::remove_all(dir);
+}
+
+TEST(tray_snapshot_carries_encoders) {
+    ld::status::Snapshot s;
+    s.version = 1;
+    s.encoder = "x264";
+    s.encoders = {{"nvenc", "no NVIDIA driver"}, {"vaapi", "no VAAPI device"}, {"x264", ""}};
+    auto back = ld::status::Snapshot::from_json(s.to_json());
+    REQUIRE(back.has_value());
+    CHECK(*back == s);
+    // Older servers send neither field.
+    auto old = ld::status::Snapshot::from_json(R"({"version":1,"pid":2,"started":3})");
+    REQUIRE(old.has_value());
+    CHECK(!old->encoder && old->encoders.empty());
 }
